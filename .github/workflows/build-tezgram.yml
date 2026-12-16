@@ -29,7 +29,7 @@ jobs:
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
 
-      - name: Configure Tezgram Branding, Keys & Logo
+      - name: Configure Tezgram Branding, Icons & Keys
         env:
           TG_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TG_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
@@ -39,12 +39,42 @@ jobs:
           echo "ndk.dir=$ANDROID_HOME/ndk/27.2.12479018" >> local.properties
           echo "SYSTEM_USERNAME=ci" > secrets_for_ci.env
 
+          # 1. Package ID, memory & disable Cherrygram CI upload/crashlytics
           sed -i 's/^APP_PACKAGE=.*/APP_PACKAGE=uz.tezgram.app/' gradle.properties
           sed -i 's/^org\.gradle\.jvmargs=.*/org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g/' gradle.properties
           sed -i '/com\.google\.firebase\.crashlytics/d' TMessagesProj_App/build.gradle TMessagesProj_AppStandalone/build.gradle
+          sed -i '/finalizedBy.*sendApk/d; /sendApk\.mustRunAfter/d' TMessagesProj_AppStandalone/build.gradle
+          sed -i 's/Cherrygram-\${APP_VERSION_NAME_CHERRY}-TG-/Tezgram-/g' TMessagesProj_AppStandalone/build.gradle
+          sed -i 's/Cherrygram-PlayStore-\${APP_VERSION_NAME_CHERRY}-TG-/Tezgram-PlayStore-/g' TMessagesProj_App/build.gradle
 
+          # 2. Disable Cherrygram auto-updater popups
+          sed -i 's/public static boolean CHECK_UPDATES = true;/public static boolean CHECK_UPDATES = false;/' TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+
+          # 3. Replace all links & package constants with Tezgram
+          python3 -c '
+          p = "TMessagesProj/src/main/java/uz/unnarsx/cherrygram/misc/Constants.kt"
+          s = open(p, encoding="utf-8").read()
+          reps = [
+            ("Updates: @CherrygramAPKs", "Tezgram"),
+            ("uz.unnarsx.cherrygram", "uz.tezgram.app"),
+            ("https://arslan4k1390.github.io/cherrygram/privacy", "https://tezgram-production.up.railway.app/privacy"),
+            ("https://arslan4k1390.github.io/cherrygram/donation-terms", "https://tezgram-production.up.railway.app/privacy"),
+            ("https://arslan4k1390.github.io/cherrygram/", "https://tezgram-production.up.railway.app/"),
+            ("https://github.com/arsLan4k1390/Cherrygram", "https://github.com/azizjan222/-Tezgram-Android"),
+            ("https://t.me/CherrygramBetaAPKs", "https://tezgram-production.up.railway.app/"),
+            ("https://t.me/CherrygramAPKs", "https://tezgram-production.up.railway.app/"),
+            ("https://t.me/CherrygramSupport", "https://tezgram-production.up.railway.app/"),
+            ("https://t.me/cherrygram", "https://tezgram-production.up.railway.app/"),
+          ]
+          for a, b in reps:
+            s = s.replace(a, b)
+          open(p, "w", encoding="utf-8").write(s)
+          '
+
+          # 4. Signing keystore
           keytool -genkey -v -keystore Your_Key.jks -alias Your_Alias -keyalg RSA -keysize 2048 -validity 10000 -storepass Your_Password -keypass Your_Password -dname "CN=Tezgram, OU=App, O=Tezgram, L=Tashkent, ST=Tashkent, C=UZ"
 
+          # 5. Firebase google-services.json
           if [ -n "$GS_JSON" ]; then
             printf '%s' "$GS_JSON" > TMessagesProj/google-services.json
           else
@@ -53,20 +83,41 @@ jobs:
           cp TMessagesProj/google-services.json TMessagesProj_App/google-services.json
           cp TMessagesProj/google-services.json TMessagesProj_AppStandalone/google-services.json
 
+          # 6. Extra.kt with Telegram API ID & HASH
           curl -sSL https://raw.githubusercontent.com/arsLan4k1390/Cherrygram/main_Reproducible_Builds/TMessagesProj/src/main/java/uz/unnarsx/cherrygram/Extra.kt -o TMessagesProj/src/main/java/uz/unnarsx/cherrygram/Extra.kt
           sed -i "s|return 12345678|return ${TG_API_ID}|g" TMessagesProj/src/main/java/uz/unnarsx/cherrygram/Extra.kt
           sed -i "s|return \"abcdefg\"|return \"${TG_API_HASH}\"|g" TMessagesProj/src/main/java/uz/unnarsx/cherrygram/Extra.kt
 
-          find TMessagesProj/src/main/res -name "*strings*.xml" -exec sed -i 's/>Cherrygram</>Tezgram</g; s/>Cherrygram Beta</>Tezgram</g' {} +
+          # 7. Replace ALL "Cherrygram" text in every language strings XML safely
+          python3 -c '
+          import glob, re
+          for path in glob.glob("TMessagesProj/src/main/res*/values*/*strings*.xml"):
+            txt = open(path, encoding="utf-8").read()
+            new = re.sub(r"(<string\b[^>]*>)(.*?)(</string>)", lambda m: m.group(1) + m.group(2).replace("Cherrygram", "Tezgram").replace("Cherry ", "Tezgram ") + m.group(3), txt, flags=re.S)
+            if new != txt:
+              open(path, "w", encoding="utf-8").write(new)
+          '
 
+          # 8. Replace ALL Cherrygram launcher icons with your new Tezgram logo
           sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick > /dev/null
           curl -sSL https://tezgram-production.up.railway.app/pwa-512x512.png -o /tmp/tezgram_logo.png
-          rm -f TMessagesProj/src/main/res/mipmap-anydpi-v26/icon_launcher_cherry.xml
+          rm -f TMessagesProj/src/main/res-cherrygram/mipmap-anydpi-v26/icon_launcher_cherry*.xml
+          rm -f TMessagesProj/src/main/res-cherrygram/mipmap-*/icon_launcher_cherry*
           for pair in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
             d="${pair%%:*}"; s="${pair##*:}"
-            mkdir -p "TMessagesProj/src/main/res/mipmap-${d}"
-            convert /tmp/tezgram_logo.png -resize "${s}x${s}!" "TMessagesProj/src/main/res/mipmap-${d}/icon_launcher_cherry.png"
+            mkdir -p "TMessagesProj/src/main/res-cherrygram/mipmap-${d}"
+            convert /tmp/tezgram_logo.png -resize "${s}x${s}!" "TMessagesProj/src/main/res-cherrygram/mipmap-${d}/icon_launcher_cherry.png"
+            cp "TMessagesProj/src/main/res-cherrygram/mipmap-${d}/icon_launcher_cherry.png" "TMessagesProj/src/main/res-cherrygram/mipmap-${d}/icon_launcher_cherry_ny.png"
           done
+
+          # 9. Replace internal Cherry vector icons (splash, notification, settings) with Tezgram paper airplane
+          python3 -c '
+          plane24 = """<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFFFF" android:pathData="M21.4,4.2L3.5,11.1c-0.7,0.3-0.7,1.2,0,1.5l4.4,1.7l1.9,5.5c0.2,0.6,1,0.8,1.5,0.3l2.7-2.6l4.6,3.4c0.6,0.4,1.4,0.1,1.6-0.6L22.5,5.3C22.7,4.5,22.1,3.9,21.4,4.2zM18.6,7.9l-7.5,6.8l-0.4,3.1l-1.3-3.9L18.6,7.9z"/><path android:fillColor="#FFFFFFFF" android:pathData="M2,15.5l4.2,-1.1l-3.8,1.9zM3.2,18.2l4.8,-1.5l-4.3,2.3z"/></vector>"""
+          splash = """<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="266dp" android:height="266dp" android:viewportWidth="266" android:viewportHeight="266"><path android:fillColor="#0B84FF" android:pathData="M54,132.5a79.5,79.5 0 1,0 159,0a79.5,79.5 0 1,0 -159,0Z"/><path android:fillColor="#FFFFFF" android:pathData="M185,92L88,129c-4,1.6 -4,7.2 0,8.8l24,9.2l10.5,30c1.2,3.4 5.8,4.4 8.4,1.8l14.6,-14.2l25,18.4c3.2,2.4 7.8,0.6 8.8,-3.4l12.4,-81.2C192.6,93.6 189.2,90.4 185,92zM170,112l-41,37l-2.2,17l-7,-21.4L170,112z"/><path android:fillColor="#FFFFFF" android:pathData="M78,154l24,-6l-21,11zM86,169l27,-8.5l-24,13z"/></vector>"""
+          for f in ["cg_notification.xml", "cg_notification_bra.xml", "cg_settings.xml", "cg_settings_bra.xml", "cg_logo_notch.xml", "cg_logo_notch_white.xml", "icon_foreground_cherry.xml", "icon_foreground_cherry_white.xml"]:
+            open("TMessagesProj/src/main/res-cherrygram/drawable/" + f, "w").write(plane24)
+          open("TMessagesProj/src/main/res-cherrygram/drawable/cg_splash_static_foreground.xml", "w").write(splash)
+          '
 
       - name: Build Native Tezgram APK
         run: |
