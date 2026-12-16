@@ -1,0 +1,80 @@
+name: Build Tezgram Native APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout code & submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Install Android SDK 36, NDK 27 & CMake
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Configure Tezgram Branding, Keys & Logo
+        env:
+          TG_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TG_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          GS_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          echo "ndk.dir=$ANDROID_HOME/ndk/27.2.12479018" >> local.properties
+          echo "SYSTEM_USERNAME=ci" > secrets_for_ci.env
+
+          sed -i 's/^APP_PACKAGE=.*/APP_PACKAGE=uz.tezgram.app/' gradle.properties
+          sed -i 's/^org\.gradle\.jvmargs=.*/org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g/' gradle.properties
+          sed -i '/com\.google\.firebase\.crashlytics/d' TMessagesProj_App/build.gradle TMessagesProj_AppStandalone/build.gradle
+
+          keytool -genkey -v -keystore Your_Key.jks -alias Your_Alias -keyalg RSA -keysize 2048 -validity 10000 -storepass Your_Password -keypass Your_Password -dname "CN=Tezgram, OU=App, O=Tezgram, L=Tashkent, ST=Tashkent, C=UZ"
+
+          if [ -n "$GS_JSON" ]; then
+            printf '%s' "$GS_JSON" > TMessagesProj/google-services.json
+          else
+            printf '%s\n' '{"project_info":{"project_number":"100000000000","project_id":"tezgram-app","storage_bucket":"tezgram-app.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:100000000000:android:0000000000000000","android_client_info":{"package_name":"uz.tezgram.app"}},"oauth_client":[],"api_key":[{"current_key":"AIzaSyDummyKeyForTezgramBuild0000000000"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}}],"configuration_version":"1"}' > TMessagesProj/google-services.json
+          fi
+          cp TMessagesProj/google-services.json TMessagesProj_App/google-services.json
+          cp TMessagesProj/google-services.json TMessagesProj_AppStandalone/google-services.json
+
+          curl -sSL https://raw.githubusercontent.com/arsLan4k1390/Cherrygram/main_Reproducible_Builds/TMessagesProj/src/main/java/uz/unnarsx/cherrygram/Extra.kt -o TMessagesProj/src/main/java/uz/unnarsx/cherrygram/Extra.kt
+          sed -i "s|return 12345678|return ${TG_API_ID}|g" TMessagesProj/src/main/java/uz/unnarsx/cherrygram/Extra.kt
+          sed -i "s|return \"abcdefg\"|return \"${TG_API_HASH}\"|g" TMessagesProj/src/main/java/uz/unnarsx/cherrygram/Extra.kt
+
+          find TMessagesProj/src/main/res -name "*strings*.xml" -exec sed -i 's/>Cherrygram</>Tezgram</g; s/>Cherrygram Beta</>Tezgram</g' {} +
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick > /dev/null
+          curl -sSL https://tezgram-production.up.railway.app/pwa-512x512.png -o /tmp/tezgram_logo.png
+          rm -f TMessagesProj/src/main/res/mipmap-anydpi-v26/icon_launcher_cherry.xml
+          for pair in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
+            d="${pair%%:*}"; s="${pair##*:}"
+            mkdir -p "TMessagesProj/src/main/res/mipmap-${d}"
+            convert /tmp/tezgram_logo.png -resize "${s}x${s}!" "TMessagesProj/src/main/res/mipmap-${d}/icon_launcher_cherry.png"
+          done
+
+      - name: Build Native Tezgram APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone --no-daemon --stacktrace
+
+      - name: Upload Tezgram APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tezgram-Native-APK
+          path: TMessagesProj_AppStandalone/build/outputs/apk/**/*.apk
