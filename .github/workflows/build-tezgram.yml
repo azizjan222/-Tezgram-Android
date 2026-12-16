@@ -108,8 +108,8 @@ jobs:
           # 8. Replace ALL launcher icons with your new Tezgram logo
           sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick > /dev/null
           curl -sSL https://tezgram-production.up.railway.app/pwa-512x512.png -o /tmp/tezgram_logo.png
-          rm -f TMessagesProj/src/main/res-cherrygram/mipmap-anydpi-v26/icon_launcher_cherry*.xml
-          rm -f TMessagesProj/src/main/res-cherrygram/mipmap-*/icon_launcher_cherry*
+          rm -f TMessagesProj/src/main/res-cherrygram/mipmap-anydpi-v26/icon_launcher_cherry.xml TMessagesProj/src/main/res-cherrygram/mipmap-anydpi-v26/icon_launcher_cherry_ny.xml
+          rm -f TMessagesProj/src/main/res-cherrygram/mipmap-*/icon_launcher_cherry.webp TMessagesProj/src/main/res-cherrygram/mipmap-*/icon_launcher_cherry_ny.webp
           for pair in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
             d="${pair%%:*}"; s="${pair##*:}"
             mkdir -p "TMessagesProj/src/main/res-cherrygram/mipmap-${d}"
