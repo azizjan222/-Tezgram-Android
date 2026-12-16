@@ -57,7 +57,8 @@ jobs:
           s = open(p, encoding="utf-8").read()
           reps = [
             ("Updates: @CherrygramAPKs", "Tezgram"),
-            ("uz.unnarsx.cherrygram", "uz.tezgram.app"),
+            ("id=uz.unnarsx.cherrygram", "id=uz.tezgram.app"),
+            ("\"uz.unnarsx.cherrygram\"", "\"uz.tezgram.app\""),
             ("https://arslan4k1390.github.io/cherrygram/privacy", "https://tezgram-production.up.railway.app/privacy"),
             ("https://arslan4k1390.github.io/cherrygram/donation-terms", "https://tezgram-production.up.railway.app/privacy"),
             ("https://arslan4k1390.github.io/cherrygram/", "https://tezgram-production.up.railway.app/"),
