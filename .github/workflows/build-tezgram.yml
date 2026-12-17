@@ -1,219 +1,703 @@
-name: Build Tezgram Native APK
+name: Build Native Tezgram Android APK
 
 on:
   workflow_dispatch:
   push:
-    paths:
-      - '.github/workflows/build-tezgram.yml'
+    branches: [ main ]
 
 jobs:
-  build:
+  build-native-tezgram:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
-      CCACHE_NOHASHDIR: "true"
-      CCACHE_MAXSIZE: "5G"
-      CCACHE_HARDLINK: "true"
+    timeout-minutes: 120
 
     steps:
-      - name: Clone Open-Source Base & Submodules
+      - name: Maximize Build Disk Space
         run: |
-          git clone --branch main --depth 1 https://github.com/NextAlone/Nagram.git tezgram
-          cd tezgram
-          git submodule update --init --recursive --depth 1 || git submodule update --init --recursive
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk/25.* /usr/local/lib/android/sdk/ndk/26.*
 
-      - name: Setup Java 17
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
-      - name: Set up ccache
-        uses: hendrikmuhs/ccache-action@v1
+      - name: Clone Official Telegram / Nagram Native Engine
+        run: |
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/NextAlone/Nagram.git tezgram
+
+      - name: Restore Gradle Cache
+        uses: actions/cache@v4
         with:
-          append-timestamp: false
-          key: native-tezgram
-          max-size: 5G
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-tezgram-v2-${{ hashFiles('tezgram/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-tezgram-v2-
 
       - name: Install Android SDK 36, NDK 27 & CMake
         run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
 
-      - name: Configure Tezgram Branding, Icons & Keys
+      - name: Configure Tezgram Branding, Uzbek UI, Anti-Delete, Edit History & Permanent Key
         working-directory: tezgram
         env:
           TG_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TG_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
           cat <<EOF > local.properties
           sdk.dir=$ANDROID_HOME
           ndk.dir=$ANDROID_HOME/ndk/27.2.12479018
-          TELEGRAM_APP_ID=${TG_API_ID}
-          TELEGRAM_APP_HASH=${TG_API_HASH}
+          TELEGRAM_API_ID=${TG_API_ID}
+          TELEGRAM_API_HASH=${TG_API_HASH}
           KEYSTORE_PASS=TezgramKey2026
           ALIAS_NAME=tezgram
           ALIAS_PASS=TezgramKey2026
           EOF
 
-          rm -f TMessagesProj/release.keystore && keytool -genkey -v -keystore TMessagesProj/release.keystore -alias tezgram -keyalg RSA -keysize 2048 -validity 10000 -storepass TezgramKey2026 -keypass TezgramKey2026 -dname "CN=Tezgram, OU=App, O=Tezgram, L=Tashkent, ST=Tashkent, C=UZ"
+          rm -f TMessagesProj/release.keystore
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > TMessagesProj/release.keystore
+            echo "Loaded permanent Tezgram signing keystore from KEYSTORE_B64"
+          else
+            keytool -genkey -v -keystore TMessagesProj/release.keystore -alias tezgram -keyalg RSA -keysize 2048 -validity 10000 -storepass TezgramKey2026 -keypass TezgramKey2026 -dname "CN=Tezgram, OU=Mobile, O=Tezgram, L=Tashkent, ST=Tashkent, C=UZ"
+            echo "Generated fallback signing keystore"
+          fi
+
           sed -i "s/2000000000000/$(date +%s%N | cut -c1-13)/g" gradle.properties
+          sed -i 's|defaultConfig.applicationId = "xyz.nextalone.nagram"|defaultConfig.applicationId = "uz.tezgram.app"|g' TMessagesProj/build.gradle
+          sed -i 's|String gramName = "Nagram"|String gramName = "Tezgram"|' TMessagesProj/build.gradle
+          sed -i 's/xyz\.nextalone\.nagram/uz.tezgram.app/g' TMessagesProj/google-services.json
+          sed -i 's/if (verifySign(env) != JNI_OK)/if (0)/' TMessagesProj/jni/jni.c
 
           sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick > /dev/null
           curl -sSL https://tezgram-production.up.railway.app/pwa-512x512.png -o /tmp/tezgram_logo.png
+          mkdir -p TMessagesProj/src/main/res/drawable-nodpi
+          cp /tmp/tezgram_logo.png TMessagesProj/src/main/res/drawable-nodpi/tezgram_intro_logo.png
 
-          python3 << 'PYEOF'
-          import glob, os, re, shutil, subprocess
+          rm -f TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_nagram.xml TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_nagram_round.xml
+          rm -f TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram.webp TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram_round.webp TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram_glass_blue_background.webp
+          for pair in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
+            d="${pair%%:*}"; s="${pair##*:}"
+            mkdir -p "TMessagesProj/src/main/res/mipmap-${d}"
+            convert /tmp/tezgram_logo.png -resize "${s}x${s}!" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png"
+            cp "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram_round.png"
+            cp "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram_glass_blue_background.png"
+          done
 
-          def sub_file(path, pairs):
-            txt = open(path, encoding="utf-8").read()
-            for old, new in pairs:
-              assert old in txt, f"NOT FOUND in {path}: {old!r}"
-              txt = txt.replace(old, new)
-            open(path, "w", encoding="utf-8").write(txt)
+          cat <<'PYEOF' > /tmp/patch_tezgram.py
+          import glob, os, re, xml.etree.ElementTree as ET
 
-          sub_file("TMessagesProj/jni/jni.c", [
-            ("if (verifySign(env) != JNI_OK)", "if (0)"),
-          ])
-          sub_file("TMessagesProj/build.gradle", [
-            ('defaultConfig.applicationId = "xyz.nextalone.nagram"', 'defaultConfig.applicationId = "uz.tezgram.app"'),
-            ('String gramName = "Nagram"', 'String gramName = "Tezgram"'),
-          ])
-          sub_file("TMessagesProj/google-services.json", [
-            ("xyz.nextalone.nagram", "uz.tezgram.app"),
-          ])
-          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/utils/UpdateUtil.kt", [
-            ('const val channelUsername = "nagram_channel"', 'const val channelUsername = "Tezgram_app"'),
-            ('const val channelUsernameTips = "NagramTips"', 'const val channelUsernameTips = "Tezgram_app"'),
-            ('const val wikiUrl = "https://na-wiki.xtaolabs.com"', 'const val wikiUrl = "https://t.me/Tezgram_app"'),
-          ])
-          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoSettingsActivity.java", [
-            ('channelTipsRow = addRow("channelTips");', 'channelTipsRow = -1;'),
-            ('sourceCodeRow = addRow("sourceCode");', 'sourceCodeRow = -1;'),
-            ('translationRow = addRow("translation");', 'translationRow = -1;'),
-            ('"https://github.com/NextAlone/Nagram"', '"https://t.me/Tezgram_app"'),
-            ('"https://xtaolabs.crowdin.com/nagram"', '"https://t.me/Tezgram_app"'),
-          ])
-          sub_file("TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java", [
-            ('return "Nagram v"', 'return "Tezgram v"'),
-            ('Environment.DIRECTORY_PICTURES), "Nagram")', 'Environment.DIRECTORY_PICTURES), "Tezgram")'),
-          ])
-          sub_file("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java", [
-            ('"https://github.com/NextAlone/Nagram/releases"', '"https://t.me/Tezgram_app"'),
-          ])
-          sub_file("TMessagesProj/src/main/java/org/telegram/messenger/UnifiedPushListenerServiceProvider.java", [
-            ('"Nagram Web Push"', '"Tezgram Web Push"'),
-          ])
-          sub_file("TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java", [
-            ('"https://t.me/NekogramX"', '"https://t.me/Tezgram_app"'),
-            ('"https://nagram.app/privacy/"', '"https://tezgram-production.up.railway.app"'),
-            ('"https://github.com/NextAlone/Nagram/releases"', '"https://t.me/Tezgram_app"'),
-            ('"Nagram-"', '"Tezgram-"'),
-          ])
-          sub_file("TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java", [
-            ('"https://github.com/NextAlone/Nagram/releases"', '"https://t.me/Tezgram_app"'),
-          ])
-          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/NekoXConfig.java", [
-            ('"https://github.com/NextAlone/Nagram#faq"', '"https://t.me/Tezgram_app"'),
-          ])
-          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/NekoConfig.java", [
-            ('"customSavePath", configTypeString, "Nagram"', '"customSavePath", configTypeString, "Tezgram"'),
-          ])
-          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/MessagesPreviewCell.java", [
-            ('"https://nagram.app"', '"https://t.me/Tezgram_app"'),
-            ('customName = "Nagram"', 'customName = "Tezgram"'),
-          ])
-          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoDebugSettingsActivity.java", [
-            ('"https://github.com/NextAlone/Nagram/releases"', '"https://t.me/Tezgram_app"'),
-          ])
-          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/utils/EnvUtil.kt", [
-            ('getExternalStoragePublicDirectory("Nagram")', 'getExternalStoragePublicDirectory("Tezgram")'),
-          ])
-          sub_file("TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java", [
-            ('ssb.setSpan(new ImageSpan(logoDrawable), 0, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);', '// Tezgram'),
-          ])
-          sub_file("TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java", [
-            ('if (title.equals(getString(R.string.NekoX)) && !NaConfig.INSTANCE.getUseSystemFontInTitle().Bool()) {', 'if (false) {'),
-          ])
-          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/cell/ActionBarPreviewCell.java", [
-            ('if (title.equals(LocaleController.getString(R.string.NekoX)) && !NaConfig.INSTANCE.getUseSystemFontInTitle().Bool()) {', 'if (false) {'),
-          ])
-          sub_file("TMessagesProj/src/main/java/org/telegram/ui/Stories/DialogStoriesCell.java", [
-            ('        if (!hasOverlayText) {', '        if (currentTitle == null) currentTitle = LocaleController.getString(R.string.NekoX);\n        if (!hasOverlayText) {'),
-          ])
+          UZ = {}
+          for line in """
+          N_Config=Tezgram sozlamalari;;ForceCopy=Majburiy nusxalash;;disableSecondAddress=Ikkinchi manzil so‘rovini o‘chirish;;InvertReply=Javob berishni teskari qilish
+          Great=Ajoyib;;Poor=Yomon;;CombineMessage=Xabarlarni birlashtirish;;TextStyle=Matn uslubi
+          CombineMessageEnabledWithReply=Javob bilan birlashtirish yoqilgan;;CombineMessageEnabled=Birlashtirish yoqilgan;;CombineMessageDisabled=Birlashtirish o‘chirilgan;;TextUndoRedo=Bekor qilish / Qaytarish
+          TextUndo=Bekor qilish;;TextRedo=Qaytarish;;NoiseSuppressAndVoiceEnhance=Shovqinni pasaytirish va ovozni kuchaytirish;;RepeatAsCopy=Nusxa sifatida takrorlash
+          DoubleTapAction=Ikki marta bosish amali;;DoubleTapActionIncoming=Kelgan xabarlar;;DoubleTapActionOutgoing=Yuborilgan xabarlar;;SendReactions=Reaksiya yuborish
+          ShowReactions=Reaksiyalarni ko‘rsatish;;CustomTitle=Maxsus sarlavha;;CustomTitleHint=Bo‘sh qoldirsangiz Tezgram ko‘rinadi;;CodeSyntaxHighlight=Kod sintaksisini ranglash
+          CreateMono=Monoshirina yaratish;;CreateMonoLanguage=Dasturlash tili;;CodeSyntaxHighlightDetails=Kod sintaksisini chiroyli ranglash (prismjs);;UseSystemUnlock=Parolni tizim oynasida ochish
+          CopyPhoto=Rasmni nusxalash;;PhotoCopied=Rasm buferga nusxalandi;;ToTheBeginning=Boshiga o‘tish;;DateOfForwardedMsg=Uzatilgan xabar sanasini ko‘rsatish
+          ShowForwardCount=Uzatishlar sonini ko‘rsatish;;ShowMessageID=Xabar ID sini ko‘rsatish;;ShowRPCError=Barcha RPC xatolarini ko‘rsatish;;ShowServicesTime=Xizmat xabarlarida vaqtni ko‘rsatish
+          ShowPremiumStickersAnimation=Premium stiker animatsiyasini ko‘rsatish;;ShowPremiumStarInChat=Chatda Premium yulduzini ko‘rsatish;;ShowPremiumAvatarAnimation=Premium avatar animatsiyasini ko‘rsatish;;AlwaysSaveChatOffset=Chat o‘rnini doim saqlash
+          AutoReplaceRepeat=Takrorlashni avtomatik nusxalab takrorlashga almashtirish;;AutoInsertGIFCaption=GIF yuborishdan oldin izohni avtomatik qo‘yish;;DefaultMonoLanguage=Standart kod tili;;DisableGlobalSearch=Global qidiruvni o‘chirish
+          InputMessageId=Xabar ID sini kiriting;;ToTheMessage=Xabarga o‘tish;;HideOriginAfterTranslation=Tarjimadan keyin asl matnni yashirish;;ZalgoFilter=«Zalgo» belgilarini filtrlash
+          ZalgoFilterNotice=Ismlar va xabarlardagi barcha «Zalgo» buzuq belgilar olib tashlanadi.;;CustomChannelLabel=Standart kanal yorlig‘i;;AlwaysShowDownloadIcon=Yuklab olish belgisini doim ko‘rsatish;;QuickToggleAnonymous=Anonimlikni tezkor almashtirish
+          QuickToggleAnonymousNotice=Agar siz guruh egasi bo‘lsangiz;;RealHideTimeForSticker=Stikerlarda vaqtni to‘liq yashirish;;ResetSettings=Sozlamalarni tiklash;;ResetSettingsAlert=Barcha Tezgram sozlamalarini standart holatga qaytarmoqchimisiz?
+          HideTitle=Sarlavhani yashirish;;IgnoreFolderCount=Jilddagi xabarlar sonini yashirish;;SendWithoutMarkdown=Formatlashsiz yuborish;;SaveWithoutMarkdown=Formatlashsiz saqlash
+          SendAsEmoji=Emoji sifatida yuborish;;CustomArtworkApi=Maxsus muqova (Artwork) API;;CustomGreat=Maxsus javob so‘zi;;CustomGreatHint=Standart: ajoyib
+          CustomPoor=Uzoq bosib javob berish so‘zi;;CustomPoorHint=Standart: yomon;;CustomEditedMessage=«Tahrirlangan» uchun maxsus so‘z;;FakeHighPerformanceDevice=Yuqori unumdor qurilma rejimi
+          DisableEmojiDrawLimit=Emoji chizish limitini o‘chirish;;IconDecoration=Belgi bezagi;;NotificationIcon=Bildirishnoma belgisi;;Official=Rasmiy
+          Nekogram=Tezgram;;HalloWeen=Xellouin;;ShowOnlineStatus=Onlayn holatini ko‘rsatish;;ShowOnlineStatusNotice=Guruhlarda foydalanuvchilar rasmi yonida onlayn holatini ko‘rsatadi
+          ShowRecentOnlineStatus=Yaqinda onlayn bo‘lganini ko‘rsatish;;DoActionsInCommonGroups=Umumiy guruhlarda qo‘llash;;ShowFullAbout=To‘liq «O‘zi haqida» ma’lumotini ko‘rsatish;;HideMessageSeenTooltip=Xabar o‘qilgani haqidagi eslatmani yashirish
+          TypeMessageHintUseGroupName=Xabar maydonida guruh nomini ko‘rsatish;;HideBotButtonInInputField=Kiritish maydonida bot tugmasini yashirish;;ShowSendAsUnderMessageHint=Xabar maydoni ostida kim nomidan yuborilishini ko‘rsatish;;CheckAllForum=Forumlarni qo‘shish
+          ShowForumAsNormalChat=Forumni oddiy chat sifatida ko‘rsatish;;DecorationNone=Yo‘q;;ChatDecoration=Chat bezagi;;NeedChangeNekoSettings=Tezgram sozlamalarini o‘zgartirishingiz kerak
+          DoNotUnarchiveBySwipe=Surish orqali arxivdan chiqarmaslik;;DoNotShareMyPhoneNumber=Telefon raqamimni ulashmaslik;;DefaultDeleteMenu=Standart o‘chirish menyusi;;DisableSuggestionView=Profil sozlamalari tavsiyasini o‘chirish
+          DisableStories=Hikoyalarni (Stories) o‘chirish;;DisableSendReadStories=Hikoya ko‘rilganini yubormaslik;;HideFilterMuteAll=Jildda «Hammasini ovozsiz qilish»ni yashirish;;UseLocalQuoteColor=Mahalliy iqtibos rangidan foydalanish
+          AvatarCorners=Avatar burchaklari;;DisableProfileAvatarBlur=Profil avatari xiralashishini o‘chirish;;DisableCustomWallpaperUser=Foydalanuvchi maxsus fonini o‘chirish;;DisableCustomWallpaperChannel=Kanal maxsus fonini o‘chirish
+          CopyPhotoAsSticker=Rasmni stiker sifatida nusxalash;;ExternalStickerCache=Tashqi stiker keshi;;ExternalStickerCacheHint=Stiker to‘plamlarini boshqa ilovalar bilan ulashish uchun saqlash joyini tanlang.;;ExternalStickerCacheRefresh=Tashqi keshni yangilash
+          ExternalStickerCacheDelete=Tashqi keshni o‘chirish;;ExternalStickerCacheAutoRefresh=Avtomatik sinxronlash;;ExternalStickerCacheAutoRefreshHint=Stiker o‘zgarishlaridan keyin barcha keshlarni avtomatik yangilaydi;;ExternalStickerCacheRefreshAll=Barcha keshlarni sinxronlash
+          ExternalStickerCacheDeleteAll=Barcha keshlarni o‘chirish;;ExternalStickerCacheDirNameType=Papka nomlash usuli;;ProviderTranSmartTranslate=TranSmart tarjimon;;DisableMarkdown=Markdown formatlashni o‘chirish
+          SendWithMarkdown=Markdown bilan yuborish;;DisableClickProfileGalleryView=Bosish orqali profil rasmlarini o‘tkazishni o‘chirish;;TipsInfo=Tezgram rasmiy kanaliga (@Tezgram_app) obuna bo‘lasizmi?;;TipsChannel=Foydali maslahatlar kanali
+          ShowSmallGIF=Kichik GIF ko‘rsatish;;DisableClickCommandToSend=Buyruqni bosganda yuborishni o‘chirish;;DisableClickCommandToSendHint=Tasodifiy bosilib ketishning oldini olish uchun;;DisableDialogsFloatingButton=Chatlar ro‘yxatidagi suzuvchi tugmani yashirish
+          DisableFlagSecure=Skrinshot cheklovini o‘chirish;;ShowQuickReplyInBotCommands=Bot buyruqlarida tezkor javobni ko‘rsatish;;PushServiceType=Push bildirishnoma xizmati;;PushServiceTypeInApp=Ilova ichida
+          PushServiceTypeFCM=Google FCM;;PushServiceTypeUnified=Unified Push;;PushServiceTypeMicroG=MicroG;;PushServiceTypeInAppDialog=Doimiy bildirishnomalarni ko‘rsatish
+          PushServiceTypeUnifiedGateway=Unified Push shlyuzi;;SendMp4DocumentAsVideo=MP4 hujjatni video sifatida yuborish;;DisablePreviewVideoSoundShortcut=Ovoz tugmasi bilan video ovozini yoqishni o‘chirish;;DisablePreviewVideoSoundShortcutNotice=Oldindan ko‘rish videosida ovoz tugmalari bilan ovozni yoqishni o‘chiradi
+          DisableAutoWebLogin=Avtomatik veb-kirishni o‘chirish;;PreviewSendPhoto=Rasm yuborish;;PreviewSendVideo=Video yuborish;;PreviewSendFile=Fayl yuborish
+          SentryAnalytics=Xatoliklar hisoboti (Sentry);;UnblockDeleted=O‘chirilgan hisoblarni blokdan chiqarish;;UnblockDeletedWarn=Barcha **o‘chirilgan foydalanuvchilarni** blokdan chiqarmoqchimisiz?;;RegexFilters=Xabar filtrlari
+          RegexFiltersHeader=Filtrlar;;RegexFiltersEnableInChats=Shaxsiy chatlarda yoqish;;RegexFiltersAdd=Filtr qo‘shish;;ShowTimeHint=Xabar vaqtini bosganda tafsilotlarni ko‘rsatish
+          SearchHashtagDefaultPageChannel=Kanalda heshteg bosilganda qidiruv sahifasi;;SearchHashtagDefaultPageChat=Chatda heshteg bosilganda qidiruv sahifasi;;OpenUrlOutBotWebViewRegex=Bot WebView dan tashqarida ochiladigan URL regex;;LocaleToDBC=Matnni DBC formatiga o‘tkazish
+          EnablePanguOnReceiving=Qabul qilishda Pangu bo‘shlig‘ini yoqish;;EnablePanguOnSending=Yuborishda Pangu bo‘shlig‘ini yoqish;;EnablePanguOnEditing=Tahrirlashda Pangu bo‘shlig‘ini yoqish;;PanguInfo=Osiyo yozuvi va lotin harflari orasiga avtomatik bo‘shliq qo‘yadi.
+          SendWithPangu=Pangu bilan yuborish;;SendWithoutPangu=Pangusiz yuborish;;DefaultHlsVideoQuality=Standart HLS video sifati;;DisableBotOpenButton=Bot «Ochish» tugmasini o‘chirish
+          CustomTitleUserName=Sarlavha sifatida foydalanuvchi ismini ishlatish;;EnhancedVideoBitrate=Ulashilgan video bitreytini oshirish;;DisableStarsSubscription=Yulduzlar balansi kamligi bildirishnomasini o‘chirish;;DisablePremiumExpiring=Premium tugash bildirishnomasini o‘chirish
+          DisablePremiumUpgrade=Premiumga o‘tish taklifini o‘chirish;;DisablePremiumChristmas=Premium bayram bildirishnomasini o‘chirish;;DisablePremiumRestore=Premium tiklash bildirishnomasini o‘chirish;;DisableBirthdayContact=Kontakt tug‘ilgan kuni bildirishnomasini o‘chirish
+          DisableFavoriteSearchEmojiTags=Saqlanganlarda emoji teglarini o‘chirish;;DisableFeatuerdEmojis=Ommabop Premium emojilarni o‘chirish;;DisableFeaturedStickers=Ommabop Premium stikerlarni o‘chirish;;DisableFeaturedGifs=Ommabop GIFlarni o‘chirish
+          DisablePremiumFavoriteEmojiTags=Premium saqlangan emoji teglarini o‘chirish;;DisableNonPremiumChannelChatShow=Premium bo‘lmagan kanal yorlig‘ini o‘chirish;;DisableRepeatInChannel=Kanallarda takrorlashni o‘chirish;;DisableRepeatInChannelError=Kanallarda takrorlash o‘chirilgan
+          DisableDoubleTapWhenSelecting=Tanlash vaqtida ikki marta bosishni o‘chirish;;DisableActionBarButton=Yuqori panel tugmasini o‘chirish;;DisableShortcutTagActions=Tezkor teg amallarini o‘chirish;;DisablePhoneSharePrompt=Telefon raqamini ulashish so‘rovini o‘chirish
+          DisablePremiumSendTodo=Premium vazifalar ro‘yxatini yuborishni o‘chirish;;DisableEmptyStarButton=Kanalda tezkor Yulduz reaksiyasini o‘chirish;;ColoredAdminTitle=Rangli admin unvoni;;GhostMode=Ko‘rinmas rejim (Ghost)
+          GhostElements=Ko‘rinmas rejim sozlamalari;;DrawerElements=Yon menyu bandlari;;DontReadMessages=Xabarlarni o‘qilgan deb belgilamaslik;;DontReadStories=Hikoyalarni ko‘rilgan deb belgilamaslik
+          DontSendOnlinePackets=Onlayn holatini yubormaslik;;DontSendUploadProgress=«Yozmoqda...» holatini yubormaslik;;SendOfflinePacketAfterOnline=Onlayndan so‘ng darhol oflaynga o‘tish;;MarkReadAfterAction=Javob bergandan keyin o‘qilgan deb belgilash
+          PlayerDecoder=Video pleyer dekoderi;;PlayerDecoderSoftware=Ilova dekoderlarini afzal ko‘rish;;PlayerDecoderHardware=Faqat qurilma dekoderlari;;PlayerDecoderPerferHW=Qurilma dekoderlarini afzal ko‘rish
+          ShowUserIconsInChatsList=Chatlar ro‘yxatida foydalanuvchi rasmlarini ko‘rsatish;;TelegramWiki=Tezgram qo‘llanma;;ShowRecentChatsInSidebar=Yon menyuda so‘nggi chatlarni ko‘rsatish;;RemoveFavouriteStickersInRecentStickers=Yaqindagilardan sevimli stikerlarni olib tashlash
+          DisableGifts=Profilda sovg‘alar bo‘limini o‘chirish;;ShowVoteCountBeforeVote=Ovoz berishdan oldin ovozlar sonini ko‘rsatish;;HideInstantCamera=Tezkor kamerani yashirish;;UseSystemAiService=Tizim AI xizmatidan foydalanish
+          UseSystemAiServiceDesc=Faqat HyperOS va ColorOS tizimlarida ishlaydi;;NavigationAnimationSpring=Prujinali navigatsiya animatsiyasi;;UseSystemPhotoPicker=Tizim galereyasidan foydalanish;;UseSystemPhotoPickerDesc=Android 13 va undan yuqorisida barcha rasmlarga ruxsat so‘ramasdan tizim rasm tanlagichini ochadi.
+          TabStyle=Varaqlar (Tab) uslubi;;TabStylePure=Oddiy;;TabStylePills=Yumaloq;;ChatActivityBottomStyle=Pastki panel uslubi
+          ChatActivityNavbarTransparent=Chat navigatsiya panelini to‘liq shaffof qilish;;FixUrlPagePreview=Havola oldindan ko‘rishini tuzatish;;FixUrlAutoInlineBot=Havolalar uchun inline botdan avtomatik foydalanish;;ProviderDeepLxTranslate=DeepLx tarjimon
+          DeepLxCustomApi=Maxsus DeepLX API;;DeepLFormality=DeepL rasmiylik darajasi;;DeepLFormalityDefault=Standart;;DeepLFormalityMore=Rasmiyroq
+          DeepLFormalityLess=Norasmiyroq;;ProviderDeepLFreeTranslate=DeepL bepul tarjimon;;DeepLApiKey=DeepL API kaliti;;DeepLApiKeyNotice=Rasmiy DeepL Pro API uchun avtorizatsiya kaliti
+          DeepLFreeApiKey=DeepL Free API kaliti;;DeepLFreeApiKeyNotice=Rasmiy DeepL Free API uchun avtorizatsiya kaliti;;SummarizeText=Qisqacha mazmun;;SummarizeTextButton=Matnni qisqartirish tugmasi
+          SummarizeTextButtonDisable=O‘chirish;;SummarizeTextButtonAlways=Doim;;NewMarkdownParser=Yangi Markdown tahlilchisi;;MarkdownParseLinks=Markdown havolalarini tahlil qilish
+          DisablePredictiveBackAnimation=Bashoratli orqaga qaytish animatsiyasini o‘chirish;;ProviderLLMTranslate=LLM tarjimon;;LLMTranslatorSettings=LLM tarjimon sozlamalari;;LLMProvider=LLM provayderi
+          LLMConfigSummary=LLM tarjimonni sozlash uchun bosing;;MainTabsStyle=Asosiy panellar uslubi;;MainTabsStyleTextFree=Matnsiz;;HideTabBarPermissionWarnings=Paneldagi ruxsat ogohlantirishlarini yashirish
+          ShowRecentChatsOnTabLongPress=Chat tugmasini bosib turganda so‘nggi chatlarni ko‘rsatish;;CustomIpStrategy=Maxsus IP strategiyasi;;CustomIpStrategyIPV4=Faqat IPv4;;CustomIpStrategyIPV6=Faqat IPv6
+          CustomIpStrategyAuto=Avtomatik;;CustomDialogsMenu=Maxsus dialoglar menyusi;;SidebarSettingsActivity=Yon menyuda sozlamalarni ko‘rsatish;;SegHide=Yashirish
+          SegText=Matn;;SegIcon=Belgi;;NetworkLog=Tarmoq jurnali;;InlineBotRulesTitle=Inline bot qoidalari
+          FixUrlAutoInlineBotSkipMediaPreview=Media natijalarni to‘g‘ridan-to‘g‘ri yuborish;;FixUrlAutoInlineBotSkipMediaPreviewDesc=Faqat avtomatik URL inline bot natijalariga taalluqli.;;TabletModeSmall=Kichik planshet;;TabletModeBig=Katta planshet
+          ShowRecentForwardTab=Uzatishda so‘nggi chatlar bo‘limini ko‘rsatish;;ProviderVolcengineTranslate=Volcengine tarjimon;;DisableAiEditor=AI muharrirni o‘chirish;;DisableGlareEffects=Yaltirash effektlarini o‘chirish
+          ShowEditedIcon=«Tahrirlangan» o‘rniga belgi ko‘rsatish;;LiquidGlassAngle=Suyuq shisha burchagi;;LiquidGlassIntensity=Suyuq shisha kuchi;;DisableGooeyAvatarAnimation=«Gooey» avatar animatsiyasini o‘chirish
+          ForceVideoNewRewindMethod=Videoda yangi o‘tkazish usulini majburlash;;TabStyleStroke=Varaq kontur chizig‘i;;AddCommaAfterMention=Eslatmadan (@) keyin vergul qo‘yish;;NagramMessages=Xabarlar
+          MessagePreviewText=Tezgram — tez, xavfsiz va ||qulay|| messenjer!;;MessagePreviewPollQuestion=Tezgram sizga qanday yoqdi?;;MessagePreviewPollAnswerTerrible=A’lo darajada;;MessagePreviewPollAnswerWorse=Juda tez
+          UseSystemFontInTitle=Sarlavhada tizim shriftidan foydalanish;;MaterialDesign3ChatHeader=Material Design 3 chat sarlavhasi;;MaterialDesign3ChatHeaderDes=Yuqori chat sarlavhasi fonini olib tashlaydi;;InputTextAnimations=Kiritish animatsiyasi va o‘chirish zarrachalari
+          InputAnimationStrength=Animatsiya kuchi;;RestartApp=Ilovani qayta ishga tushirish;;SwitchStyle=Tugma (Switch) uslubi;;SwitchStyleTelegram=Telegram
+          SwitchStyleModern=Zamonaviy;;DisableChatListSwipeGesture=Chatlar ro‘yxatida surish ishorasini o‘chirish;;GlobalDisableLinkPreviews=Havola oldindan ko‘rishini butunlay o‘chirish;;AlwaysSendVideosInHD=Videolarni doim HD sifatda yuborish
+          ShowChannelIcon=Kanal yorlig‘i o‘rniga belgi ko‘rsatish;;HideSideShareButton=Yon tarafdagi ulashish tugmasini yashirish;;AskBeforeSendingSticker=Stiker yuborishdan oldin so‘rash;;ConfirmSendSticker=Stiker yuborishni tasdiqlash
+          ConfirmSendStickerText=Ushbu stikerni yubormoqchimisiz?;;KeepFormatting=Formatlashni saqlab qolish;;AskBeforeSendingGIF=GIF yuborishdan oldin so‘rash;;ConfirmSendGIF=GIF yuborishni tasdiqlash
+          ConfirmSendGIFText=Ushbu GIFni yubormoqchimisiz?;;DisableCommunityChatGrouping=Jamiyat chatlarini guruhlashni o‘chirish;;CommunityAvatarTapAction=Jamiyat avatarini bosish amali;;CommunityAvatarTapActionCommunity=Doim jamiyatni ochish
+          CommunityAvatarTapActionChat=Doim chatni ochish;;CommunityAvatarTapActionArrow=Faqat pastki o‘ng strelka bilan jamiyatni ochish;;UseSystemNotificationColor=Tizim bildirishnoma rangidan foydalanish;;AdminActionsOnAvatarLongPress=Avatarni bosib turganda admin amallari
+          AdminActionsOnMentionLongPress=Eslatmani bosib turganda admin amallari;;DeleteMessagesWhenRemovingMembers=A’zolarni chiqarishda xabarlarini o‘chirish;;BanOrDeleteMessages=Bloklash yoki xabarlarni o‘chirish;;StickerShape=Stiker shakli
+          StickerShapeRounded=Yumaloqlangan;;StickerShapeRoundedMsg=Xabar ko‘rinishida;;ActionBar=Amallar paneli;;ChannelBottomButton=Kanal pastki tugmasi
+          HideChannelGiftButton=Kanal sovg‘a tugmasini yashirish;;IgnoreBlockedReplies=Bloklanganlarga javoblarni ham yashirish;;RemoveMessageTail=Xabar pufakchasi dumini olib tashlash;;BackupThemeData=Mavzu ma’lumotlarini zaxiralash
+          TezgramAntiDelete=O‘chirilgan xabarlarni saqlash;;TezgramAntiDeleteDesc=Boshqalar o‘chirgan xabarlarni chatda saqlab qoladi va «o‘chirilgan» deb belgilaydi.;;TezgramEditHistory=Tahrirlangan xabarlar tarixi;;TezgramEditHistoryDesc=Xabar o‘zgartirilganda eski matnlarini saqlaydi. Xabarni bosib «Tahrir tarixi» orqali ko‘ring.
+          TezgramClearHistory=Saqlangan tarixni tozalash;;TezgramClearHistoryDesc=O‘chirilgan va tahrirlangan xabarlarning barcha mahalliy nusxalarini o‘chirish;;NekoSettings=Tezgram sozlamalari;;IPv6=IPv6 orqali ulanish
+          MessageMenu=Xabar menyusi;;HidePhone=Telefon raqamimni yashirish;;DeleteAllFromSelf=O‘zingizning barcha xabarlaringizni o‘chirish;;DeleteAllFromSelfAlert=Diqqat! Bu chatdagi **sizning barcha xabarlaringiz** barcha ishtirokchilar uchun o‘chiriladi.
+          DeleteAllFromSelfAlertBefore=Diqqat! %s gacha bo‘lgan **sizning barcha xabarlaringiz** barcha ishtirokchilar uchun o‘chiriladi.;;DeleteAllFromSelfBefore=Sana gacha...;;DeleteAllFromSelfAdmin=Admin huquqlari bilan;;DeleteAllFromSelfDone=Barcha xabarlaringiz o‘chirildi
+          IgnoreBlocked=Bloklangan foydalanuvchi xabarlarini yashirish;;Connection=Ulanish;;Chat=Chat;;NameOrder=Ism-familiya tartibi
+          FirstLast=Ism Familiya;;LastFirst=Familiya Ism;;TypefaceUseDefault=Tizim standart shriftidan foydalanish;;NoQuoteForward=Muallifsiz uzatish
+          Repeat=Takrorlash;;AddToSavedMessages=Xabarni saqlash;;CreateMention=Eslatma (@) yaratish;;TransparentStatusBar=Shaffof holat satri
+          EnableResidentNotification=Doimiy bildirishnomani ko‘rsatish;;DisableResidentNotification=Doimiy bildirishnomani o‘chirish;;NekogramRunning=Tezgram ishlamoqda;;EventType=Yon menyu belgilar to‘plami
+          ChristmasHat=Har kuni qishki qalpoqcha ko‘rsatish;;ActionBarDecoration=Sarlavha paneli bezagi;;DependsOnDate=Sanaga bog‘liq;;Christmas=Yangi yil
+          Valentine=Sevishganlar kuni;;Snowflakes=Qor parchalari;;Fireworks=Mushakbozlik;;DeleteDownloadedFile=Yuklangan faylni o‘chirish
+          HideProxySponsorChannel=Proksi homiy kanalini yashirish;;ViewHistory=Tarixni ko‘rish;;SaveCacheToExternalFilesDir=Xotirani ajratish;;SaveCacheToExternalFilesDirAbout=Umumiy xotirani toza saqlash uchun «Telegram» papkasini ilova ichki papkasida saqlaydi.
+          SensitiveDisableFiltering=Nozik kontent filtrini o‘chirish;;SensitiveAbout=Barcha qurilmalaringizda ommaviy kanallardagi cheklangan mediani ko‘rsatadi.;;StickerSize=Stiker o‘lchami;;Experiment=Eksperimental
+          UnlimitedFavoredStickers=Cheksiz sevimli stikerlar;;UnlimitedFavoredStickersAbout=Sevimlilarga cheksiz stiker qo‘shish. Boshqa qurilmalarga sinxronlanmasligi mumkin.;;MessageDetails=Tafsilotlar;;ExportAsJson=JSON sifatida eksport qilish
+          Translate=Tarjima qilish;;DeleteAccount=Telegram hisobini o‘chirish;;TranslateFailed=Tarjima serveri xatosi;;TranslationProvider=Tarjima xizmati
+          ProviderGoogleTranslate=Google Translate;;ProviderGoogleTranslateCN=Google Translate CN;;ProviderLingocloud=Lingocloud;;UndoTranslate=Tarjimani bekor qilish
+          DisablePhotoViewerSideAction=Bosish orqali rasmlarni varaqlashni o‘chirish;;UnlimitedPinnedDialogs=Cheksiz mahkamlangan chatlar;;UnlimitedPinnedDialogsAbout=Sinxronizatsiyani o‘chirish orqali cheksiz chatlarni yuqoriga mahkamlang.;;OpenArchiveOnPull=Pastga tortganda arxivni ochish
+          DisablePullDownSearch=Pastga tortib qidirishni o‘chirish;;HideKeyboardOnChatScroll=Chatni aylantirganda klaviaturani yashirish;;ShowTabsOnForward=Uzatishda jildlarni ko‘rsatish;;CheckAllAdministrated=Boshqariladiganlarni qo‘shish
+          RearVideoMessages=Video xabarlarda orqa kamera;;HideAllTab=«Barcha chatlar» bo‘limini yashirish;;HideAllTabAbout=Ochish uchun bosh sahifada «Orqaga» tugmasini bosing.;;TabTitleType=Bo‘limlarda ko‘rsatish
+          TabTitleTypeTip=Belgilar Telegram bulutida sinxronlanadi.;;TabTitleTypeText=Nomlar;;TabTitleTypeIcon=Belgilar;;TabTitleTypeMix=Belgilar va nomlar
+          ConfirmAVMessage=Video/ovozli xabar yuborishni tasdiqlash;;AskBeforeCalling=Qo‘ng‘iroq qilishdan oldin so‘rash;;ConfirmCall=Qo‘ng‘iroqni tasdiqlash;;CallTo=**%1$s** ga qo‘ng‘iroq qilasizmi?
+          DisableNumberRounding=Raqamlarni yaxlitlashni o‘chirish;;Categories=Bo‘limlar;;OfficialChannel=Rasmiy kanal;;About=Ilova haqida
+          IgnoreBlockedAbout=Guruhlarda bloklangan foydalanuvchilar xabarlari ko‘rinmaydi.;;SourceCode=Manba kodi;;ResetStickerSize=Stiker o‘lchamini tiklash;;RestartAppToTakeEffect=O‘zgarish kuchga kirishi uchun ilovani qayta ishga tushiring.
+          DisableAppBarShadow=Sarlavha paneli soyasini o‘chirish;;BetaWarning=Bu **Telegram** tomonidan yaratilgan **sinov (beta)** funksiyasi.;;MediaPreview=Chatlar ro‘yxatida mediani oldindan ko‘rish;;AutoPauseVideo=Videoni avtomatik to‘xtatish
+          AutoPauseVideoAbout=Ekran qulflanganda yoki ilova fonga o‘tganda.;;DisableProximityEvents=Yaqinlik datchigini o‘chirish;;IncreaseVoiceMessageQuality=Ovozli xabar sifatini oshirish;;SelectBetween=Oraliqni tanlash
+          AvatarAsBackground=Profil rasmini fon sifatida ishlatish;;BlurAvatarBackground=Profil rasmini xiralashtirish;;DarkenAvatarBackground=Profil rasmini qoraytirish;;ProviderDeepLTranslate=DeepL Translate
+          ProviderMicrosoftTranslator=Microsoft Translator;;ProviderYouDao=YouDao Translate;;pressTitleToOpenAllChats=«Barcha chatlar»ni ochish uchun sarlavhani bosish;;DontSendGreetingSticker=Salomlashish stikerini yubormaslik
+          TakeGIFasVideo=GIFni video sifatida qabul qilish;;UseMediaStreamInVoip=Qo‘ng‘iroqlarda media ovoz oqimidan foydalanish;;HideTimeForSticker=Stikerlarda vaqtni yashirish;;hideGroupSticker=Guruh stikerini yashirish
+          useSystemDNS=Tizim DNS dan foydalanish;;customDoH=Maxsus DoH;;customGroupVoipAudioBitrate=Guruh ovozli chat bitreyti;;maxRecentStickerCount=So‘nggi stikerlar maksimal soni
+          disableSwipeToNextChannel=Keyingi kanalga surib o‘tishni o‘chirish;;disableChoosingSticker=Stiker tanlash o‘rniga «yozmoqda» yuborish;;disableRemoteEmojiInteractions=Boshqalardan emoji interaksiyalarini o‘chirish;;hideSendAsChannel=Kanal nomidan yuborishni yashirish
+          showSpoilersDirectly=Yashirin (Spoiler) matnlarni darhol ko‘rsatish;;NekoGeneralNotification=Bildirishnoma;;disableNotificationBubbles=Bildirishnoma pufakchalarini o‘chirish;;reactions=Menyuda reaksiyalar
+          doubleTapSendReactions=Ikki marta bosganda reaksiya yuborish (Standart);;doubleTapShowReactions=Ikki marta bosganda faqat reaksiyalarni ko‘rsatish;;ReactionsDisabled=O‘chirish;;customSavePath=Maxsus saqlash papkasi
+          customSavePathHint=To‘g‘ridan-to‘g‘ri saqlash uchun bo‘sh qoldiring;;showBottomActionsWhenSelecting=Tanlashda pastki amallarni ko‘rsatish;;forceBlurInChat=Chatda xiralashtirishni majburiy yoqish;;ChatBlurAlphaValue=Chat xiralashish shaffofligi
+          disablePremiumStickerAnimation=Premium stiker animatsiyasini o‘chirish;;DatacenterStatusAbout=Telegram **ma’lumot markazlari (DC)** holatini tekshiring.;;DatacenterStatus=Ma’lumot markazlari holati;;enhancedFileLoader=Yuklash va jo‘natish tezligini oshirish
+          mapDriftingFixForGoogleMaps=Xitoyda Google Xarita siljishini tuzatish;;useOSMDroidMap=OSMDroid xaritasidan foydalanish;;PasscodeNeeded=Avval asosiy parol qulfini yoqishingiz kerak (Maxfiylik va xavfsizlik → Kod-parol);;PasscodeNeko=Parol qulfi
+          PasscodeShowInSettings=Tezgram sozlamalarida ko‘rsatish;;PasscodeShowInSettingsAbout=Yashirgandan so‘ng bu sahifani **FAQAT** quyidagi havola orqali ochishingiz mumkin:;;PasscodeSet=Parol o‘rnatish;;PasscodeEdit=Parolni o‘zgartirish
+          PasscodeRemove=Parolni o‘chirish;;PasscodeHideAccount=Hisobni yashirish;;PasscodeAllowPanic=Xavfsizlik (Panic) kodi bilan chiqish;;PasscodeAbout=Har bir hisob uchun alohida parol o‘rnating va mos parolni kiritish orqali ular o‘rtasida almashing.
+          PasscodePanicCode=Xavfsizlik (Panic) kodi;;PasscodePanicCodeSet=Xavfsizlik kodini o‘rnatish;;PasscodePanicCodeEdit=Xavfsizlik kodini o‘zgartirish;;PasscodePanicCodeRemove=Xavfsizlik kodini o‘chirish
+          PasscodePanicCodeRemoveConfirmMessage=Xavfsizlik kodini o‘chirmoqchimisiz?;;PasscodeRemoveConfirmMessage=Ushbu hisob parolini o‘chirmoqchimisiz?;;PasscodePanicCodeAbout=Favqulodda holatda hisoblardan tezda chiqish uchun xavfsizlik kodidan foydalaning.;;AutoTranslate=Avtomatik tarjima
+          AutoTranslateAbout=Boshqa tildagi xabarlarni avtomatik ravishda tarjima qiladi.;;EmojiSets=Emoji to‘plamlari;;useTelegramTranslateInChat=Chatda Telegram tarjima interfeysidan foydalanish;;ProviderTelegramAPI=Telegram API
+          CloudConfig=Bulutli sozlamalar;;CloudConfigDesc=Tezgram sozlamalarini Telegram bulutiga saqlash.;;CloudConfigSyncDate=Oxirgi sinxronlash: %s, bulut: %s;;CloudConfigSyncDateNever=hech qachon
+          CloudConfigSync=Bulutga saqlash;;CloudConfigRestore=Bulutdan tiklash;;CloudConfigAutoSync=Avtomatik sinxronlash;;CloudConfigAutoSyncDesc=Tezgram sozlamalari o‘zgarganda avtomatik bulutga saqlaydi.
+          CopyCallback=Callback ma’lumotini nusxalash;;CopyInlineQuery=Inline so‘rovni nusxalash;;CopyID=ID ni nusxalash;;UseChatAttachEnterMenu=Kiritish menyusidan foydalanish
+          UseChatAttachEnterMenuNotice=Yozib olish tugmasini kiritish menyusiga almashtiradi va havola ko‘rinishi tugmasini qo‘shadi.;;DisableLinkPreviewByDefault=Havola ko‘rinishini sukut bo‘yicha o‘chirish;;DisableLinkPreviewByDefaultNotice=Serverga havola haqida so‘rov yubormaslik uchun sukut bo‘yicha havola oldindan ko‘rishini o‘chiradi.;;CheckUpdate=Yangilanishni tekshirish
+          SwitchVersion=Versiyani almashtirish;;ProxyAutoSwitch=Proksini avtomatik almashtirish;;LinkedGroupChat=Bog‘langan guruh;;LinkedChannelChat=Bog‘langan kanal
+          ProviderYandexTranslate=Yandex.Translate;;GoogleCloudTransKey=Google Cloud Translate kaliti;;GoogleCloudTransKeyNotice=Google Cloud kalitini kiritsangiz, tarjima tezroq, barqarorroq va kamroq trafik sarflab ishlaydi.;;TransToLang=Tarjima tili
+          TransInputToLang=Yozilayotgan matn tarjima tili;;ShowIdAndDc=Profilda ID / DC ni ko‘rsatish;;DoNotRemindAgain=Boshqa eslatma;;DisableChatAction=«Yozmoqda...» holatini yubormaslik
+          IgnoreMutedCount=Jildda ovozsiz chatlar sonini hisoblamaslik;;DialogsSettings=Chatlar ro‘yxati sozlamalari;;SortMenu=Chatlarni saralash sozlamalari;;SortByUnread=O‘qilmaganlar bo‘yicha
+          SortByUnmuted=Ovozlilar bo‘yicha;;SortByUser=Foydalanuvchilar bo‘yicha;;SortByContacts=Kontaktlar bo‘yicha;;DisableUndo=«Bekor qilish» tugmasini o‘chirish
+          DisableSystemAccount=Tizim hisobini o‘chirish;;DisableProxyWhenVpnEnabled=VPN yoqilganda proksini o‘chirish;;SkipOpenLinkConfirm=Havolani ochishda tasdiqlashni o‘tkazib yuborish;;ShareQRCode=QR kod
+          TransSite=Tarjima platformasi;;ShareMessages=Ulashish;;DisableVibration=Tebranishni o‘chirish;;IgnoreContentRestrictionsNotice=Xabarlardagi nusxalash va saqlash cheklovlarini chetlab o‘tadi.
+          SendCommentAfterForward=Uzatgandan keyin izoh yuborish;;UnpinMessageX=Xabarni yechish;;UnpinMessagesAll=Barcha xabarlarni yechish;;DismissForYourself=O‘zingiz uchun yashirish
+          FCTitle=Tezgram yangiliklari;;FCInfo=Tezgram rasmiy kanaliga (@Tezgram_app) obuna bo‘lasizmi?;;TabletMode=Planshet rejimi;;TabletModeDefault=Qurilmaga bog‘liq
+          DisableTrending=Ommaboplarni o‘chirish;;AutoDownload=Avtomatik yuklab olish;;EnableStickerPin=Stiker mahkamlashni yoqish;;EnableStickerPinAbout=Yangi stiker qo‘shilganda ham stikerlarni yuqoriga mahkamlab saqlaydi.
+          UsePersiancalendar=Fors taqvimidan foydalanish;;UsePersiancalendarInfo=Sanalarni hijriy-shamsiy taqvimda ko‘rsatadi;;DisplayPersianCalendarByLatin=Fors taqvimini lotin harflarida ko‘rsatish;;BackupSettings=Sozlamalarni zaxiralash
+          ImportSettings=Sozlamalarni import qilish;;ImportSettingsAlert=Sozlamalar ustidan yozilsinmi? Noma’lum manbadan import qilish parol o‘zgarishiga olib kelishi mumkin.;;AutoCheckUpdateOFF=O‘CHIQ;;AutoCheckUpdateSwitch=Avtomatik yangilanish tekshiruvi
+          AutoCheckUpdateStable=Barqaror;;AutoCheckUpdateRc=Reliz nomzod;;AutoCheckUpdatePreview=Sinov (Beqaror);;unreadBadgeOnBackButton=Orqaga tugmasida o‘qilmaganlar soni
+          DeleteDownloadedFileConfirm=Ushbu faylni mahalliy keshdan o‘chirasizmi?;;DeleteDownloadedFileSucceed=O‘chirildi;;useCustomEmoji=Maxsus emojidan foydalanish;;repeatConfirm=Takrorlashdan oldin so‘rash
+          repeatConfirmText=Haqiqatan ham takrorlamoqchimisiz?;;hideSponsoredMessage=Reklama (homiy) xabarlarini yashirish;;rememberAllBackMessages=Bosilgan barcha javoblarni eslab qolish;;DisableInstantCamera=Tezkor kamerani o‘chirish
+          showSeconds=Vaqtni soniyalar bilan ko‘rsatish;;channelAlias=Kanal taxallusi;;labelChannelUser=Kanal foydalanuvchisini belgilash;;StickerSettings=Stikerlar
+          ConfirmSettings=Tasdiqlash;;InteractionSettings=O‘zaro ta’sir;;localPremium=Mahalliy Premium;;ReactionSettings=Reaksiyalar
+          disableReactionsWhenSelecting=Tanlashda reaksiyalarni yashirish;;UpgradeGroup=Guruhni yangilash;;ConvertGroupAlertWarning=Diqqat;;EmojiUseDefault=Tizim standart emojilaridan foydalanish
+          """.strip().splitlines():
+              for item in line.strip().split(";;"):
+                  if "=" in item:
+                      k, v = item.split("=", 1)
+                      UZ[k] = v
 
-          p_na = "TMessagesProj/src/main/kotlin/xyz/nextalone/nagram/NaConfig.kt"
-          na_txt = open(p_na, encoding="utf-8").read()
-          na_txt = re.sub(r'("UseSystemFontInTitle",\s*ConfigItem\.configTypeBool,\s*)false', r'\g<1>true', na_txt, count=1)
-          na_txt = re.sub(r'("NotificationIcon",\s*ConfigItem\.configTypeInt,\s*)1', r'\g<1>0', na_txt, count=1)
-          open(p_na, "w", encoding="utf-8").write(na_txt)
+          def read(p):
+              with open(p, encoding="utf-8") as f:
+                  return f.read()
 
-          for path in glob.glob("TMessagesProj/src/main/res/values*/strings*.xml"):
-            txt = open(path, encoding="utf-8").read()
-            cfg_label = "Tezgram sozlamalari" if "values-uz" in path else ("Настройки Tezgram" if "values-ru" in path else "Tezgram Settings")
-            def repl_str(m):
-              tag, name, body = m.group(1), m.group(2), m.group(3)
-              if name in ("N_Config", "NekoSettings"):
-                return f"{tag}{cfg_label}</string>"
-              b = re.sub(r"Настройки N\b", "Настройки Tezgram", body)
-              b = re.sub(r"N-Config", cfg_label, b, flags=re.I)
-              b = re.sub(r"\b(Nagram|NekogramX|Nekogram|NekoX|NextAlone)\b", "Tezgram", b, flags=re.I)
-              return f"{tag}{b}</string>"
-            new_txt = re.sub(r'(<string\b[^>]*\bname="([^"]+)"[^>]*>)(.*?)</string>', repl_str, txt, flags=re.S)
-            if new_txt != txt:
-              open(path, "w", encoding="utf-8").write(new_txt)
+          def write(p, s):
+              os.makedirs(os.path.dirname(p), exist_ok=True)
+              with open(p, "w", encoding="utf-8") as f:
+                  f.write(s)
 
-          notif_vec = '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:pathData="M20.6,4.1L3.3,10.8c-0.9,0.35 -0.9,1.6 0,1.95l4.4,1.65l1.9,5.5c0.25,0.7 1.15,0.85 1.65,0.35l2.7,-2.65l4.6,3.4c0.65,0.45 1.55,0.1 1.75,-0.7l2.2,-14.9C22.6,4.45 21.55,3.75 20.6,4.1zM17.8,7.9l-7.5,6.8l-0.4,3.1l-1.3,-3.9L17.8,7.9z"/><path android:fillColor="#FFFFFF" android:pathData="M2.2,15.6l4.2,-1.1l-3.6,2.1zM3.6,18.4l4.8,-1.6l-4.2,2.5z"/></vector>'
-          for pat in ["TMessagesProj/src/main/res/drawable-*/nagram_notification.png", "TMessagesProj/src/main/res/drawable-*/notification.webp", "TMessagesProj/src/main/res/drawable-*/notification_neko.webp"]:
-            for f in glob.glob(pat):
-              os.remove(f)
-          os.makedirs("TMessagesProj/src/main/res/drawable-anydpi", exist_ok=True)
-          for fn in ["nagram_notification.xml", "notification.xml", "notification_neko.xml"]:
-            open(f"TMessagesProj/src/main/res/drawable-anydpi/{fn}", "w").write(notif_vec)
+          def replace_once(p, old, new):
+              s = read(p)
+              assert old in s, f"Anchor not found in {p}: {old[:100]}"
+              write(p, s.replace(old, new, 1))
 
-          splash_vec = '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="288dp" android:height="288dp" android:viewportWidth="288" android:viewportHeight="288"><path android:fillColor="#0B84FF" android:pathData="M76,144a68,68 0 1,0 136,0a68,68 0 1,0 -136,0Z"/><path android:fillColor="#FFFFFF" android:pathData="M188,108L104,140c-3.5,1.4 -3.5,6.2 0,7.6l21,8l9,26c1,3 5,3.8 7.3,1.6l12.6,-12.3l21.6,15.9c2.8,2 6.8,0.5 7.6,-3l10.7,-70.3C194.6,109.4 191.6,106.6 188,108zM175,125l-35.5,32l-1.9,14.7l-6,-18.5L175,125z"/><path android:fillColor="#FFFFFF" android:pathData="M96,162l20.8,-5.2l-18.2,9.5zM103,175l23.4,-7.4l-20.8,11.3z"/></vector>'
-          for f in glob.glob("TMessagesProj/src/main/res/drawable/ic_nagram_animated*.xml"):
-            open(f, "w").write(splash_vec)
-          for f in ["TMessagesProj/src/main/res/drawable/nagram_logo.xml", "TMessagesProj/src/main/res/drawable/nagram_logo_2.xml"]:
-            if os.path.exists(f):
-              open(f, "w").write(notif_vec)
-
-          open("TMessagesProj/src/main/res/drawable/ic_launcher_nagram_background.xml", "w").write(
-            '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#0B84FF" android:pathData="M0,0h108v108h-108z"/></vector>'
+          # 1. Intro HD Logo (512x512, zero bleed crop) + Settings header
+          replace_once(
+              "TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java",
+              "Drawable drawable = ContextCompat.getDrawable(ApplicationLoader.applicationContext, R.mipmap.ic_launcher_nagram_glass_blue_background);\n            Bitmap layer = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);\n            int bleed = size / 4;",
+              "Drawable drawable = ContextCompat.getDrawable(ApplicationLoader.applicationContext, R.drawable.tezgram_intro_logo);\n            Bitmap layer = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);\n            int bleed = 0;"
           )
-          def fg_vec(color):
-            return f'<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="{color}" android:pathData="M74,36L34,51.5c-1.7,0.7 -1.7,3 0,3.7l10,3.8l4.3,12.5c0.5,1.4 2.4,1.8 3.5,0.8l6,-5.9l10.3,7.6c1.3,1 3.3,0.2 3.7,-1.4l5.1,-33.7C77.2,36.7 75.8,35.3 74,36zM67.8,44.2l-17,15.3l-0.9,7l-2.9,-8.9L67.8,44.2z"/><path android:fillColor="{color}" android:pathData="M30,62l10,-2.5l-8.7,4.5zM33.5,68.2l11.2,-3.5l-10,5.4z"/></vector>'
-          for f in glob.glob("TMessagesProj/src/main/res/drawable/ic_launcher_nagram*foreground.xml"):
-            bg = f.replace("_foreground.xml", "_background.xml")
-            is_white_bg = os.path.exists(bg) and "#FFFFFFFF" in open(bg).read()
-            open(f, "w").write(fg_vec("#0B84FF" if is_white_bg else "#FFFFFF"))
-          for f in glob.glob("TMessagesProj/src/main/res/drawable/ic_launcher_nagram*monochrome.xml"):
-            open(f, "w").write(fg_vec("#FFFFFF"))
+          settings_ui = "TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java"
+          s = read(settings_ui)
+          s = re.sub(r'^.*ssb\.setSpan\(new ImageSpan\(logoDrawable\).*$', '', s, flags=re.M)
+          s = s.replace("https://github.com/NextAlone/Nagram/releases", "https://t.me/Tezgram_app")
+          write(settings_ui, s)
 
-          for f in ["TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_nagram.xml", "TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_nagram_round.xml"]:
-            if os.path.exists(f):
-              os.remove(f)
-          for d, s in [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)]:
-            tmp = f"/tmp/tz_{d}.png"
-            subprocess.run(["convert", "/tmp/tezgram_logo.png", "-resize", f"{s}x{s}!", tmp], check=True)
-            mdir = f"TMessagesProj/src/main/res/mipmap-{d}"
-            os.makedirs(mdir, exist_ok=True)
-            for f in glob.glob(f"{mdir}/ic_launcher_nagram*.webp"):
-              os.remove(f)
-              shutil.copyfile(tmp, f[:-5] + ".png")
-            shutil.copyfile(tmp, f"{mdir}/ic_launcher_nagram.png")
-            shutil.copyfile(tmp, f"{mdir}/ic_launcher_nagram_round.png")
+          # 2. Official channel @Tezgram_app + disable duplicate Tips popup + remove Nagram/Neko/nasettings URLs
+          update_util = "TMessagesProj/src/main/java/tw/nekomimi/nekogram/utils/UpdateUtil.kt"
+          replace_once(
+              update_util,
+              "fun postCheckFollowTipsChannel(ctx: Context, currentAccount: Int) = UIUtil.runOnIoDispatcher {",
+              "fun postCheckFollowTipsChannel(ctx: Context, currentAccount: Int) = UIUtil.runOnIoDispatcher {\n        return@runOnIoDispatcher"
+          )
+          s = read(update_util)
+          s = s.replace('const val channelUsername = "nagram_channel"', 'const val channelUsername = "Tezgram_app"')
+          s = s.replace('const val channelUsernameTips = "NagramTips"', 'const val channelUsernameTips = "Tezgram_app"')
+          s = s.replace('const val wikiUrl = "https://na-wiki.xtaolabs.com"', 'const val wikiUrl = "https://t.me/Tezgram_app"')
+          write(update_util, s)
+
+          neko_settings = "TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoSettingsActivity.java"
+          s = read(neko_settings)
+          s = s.replace('channelTipsRow = addRow("channelTips");', 'channelTipsRow = -1;')
+          s = s.replace('sourceCodeRow = addRow("sourceCode");', 'sourceCodeRow = -1;')
+          s = s.replace('translationRow = addRow("translation");', 'translationRow = -1;')
+          s = s.replace('https://github.com/NextAlone/Nagram', 'https://t.me/Tezgram_app')
+          s = s.replace('https://xtaolabs.crowdin.com/nagram', 'https://t.me/Tezgram_app')
+          write(neko_settings, s)
+
+          for fp, old, new in [
+              ("TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java", 'path.startsWith("nasettings/")', 'path.startsWith("tezgramsettings/")'),
+              ("TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java", 'tg://t.me/nasettings', 'tg://t.me/tezgramsettings'),
+              ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/helpers/SettingsHelper.java", '"nasettings".equals(segments.get(0))', '"tezgramsettings".equals(segments.get(0))'),
+              ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/BaseNekoSettingsActivity.java", 'https://%s/nasettings/%s?p=and&r=%s', 'https://%s/tezgramsettings/%s?p=and&r=%s'),
+              ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoPasscodeSettingsActivity.java", 'https://t.me/nasettings/%s', 'https://t.me/tezgramsettings/%s'),
+              ("TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java", 'https://t.me/NekogramX', 'https://t.me/Tezgram_app'),
+              ("TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java", 'https://nagram.app/privacy/', 'https://telegram.org/privacy'),
+              ("TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java", 'https://github.com/NextAlone/Nagram/releases', 'https://t.me/Tezgram_app'),
+              ("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java", 'https://github.com/NextAlone/Nagram/releases', 'https://t.me/Tezgram_app'),
+              ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/NekoXConfig.java", 'https://github.com/NextAlone/Nagram#faq', 'https://t.me/Tezgram_app'),
+              ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/MessagesPreviewCell.java", 'https://nagram.app', 'https://t.me/Tezgram_app'),
+              ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoDebugSettingsActivity.java", 'https://github.com/NextAlone/Nagram/releases', 'https://t.me/Tezgram_app'),
+              ("TMessagesProj/src/main/java/xyz/nextalone/nagram/helper/BackupFileHelper.java", '.nagram-stickers.json', '.tezgram-stickers.json'),
+              ("TMessagesProj/src/main/java/xyz/nextalone/nagram/helper/BackupFileHelper.java", '.nagram-settings.json', '.tezgram-settings.json'),
+          ]:
+              if os.path.exists(fp):
+                  s = read(fp)
+                  if old in s:
+                      write(fp, s.replace(old, new))
+
+          # 3. Replace ALL N notification, logo, splash, adaptive foreground & monochrome icons with Tezgram airplane
+          plane_vec = '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:pathData="M21.426,2.574a1.2,1.2 0,0 0,-1.24,-0.25L2.76,9.24a1.2,1.2 0,0 0,0.06,2.25l4.98,1.66 2.02,6.06a1.1,1.1 0,0 0,1.83,0.42l2.82,-2.82 4.62,3.41a1.2,1.2 0,0 0,1.89,-0.71l2.72,-15.72a1.2,1.2 0,0 0,-0.274,-1.216zM9.8,14.8l-0.4,3.1 -1.1,-3.6 9.9,-7.5 -8.4,8.0z"/></vector>'
+          fg_vec = '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><group android:scaleX="2.3" android:scaleY="2.3" android:translateX="26.4" android:translateY="26.4"><path android:fillColor="#FFFFFF" android:pathData="M21.426,2.574a1.2,1.2 0,0 0,-1.24,-0.25L2.76,9.24a1.2,1.2 0,0 0,0.06,2.25l4.98,1.66 2.02,6.06a1.1,1.1 0,0 0,1.83,0.42l2.82,-2.82 4.62,3.41a1.2,1.2 0,0 0,1.89,-0.71l2.72,-15.72a1.2,1.2 0,0 0,-0.274,-1.216zM9.8,14.8l-0.4,3.1 -1.1,-3.6 9.9,-7.5 -8.4,8.0z"/></group></vector>'
+          bg_vec = '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#0088CC" android:pathData="M0,0h108v108h-108z"/></vector>'
+          for p in glob.glob("TMessagesProj/src/main/res/drawable*/nagram_notification.*") + glob.glob("TMessagesProj/src/main/res/drawable*/notification_neko.*") + glob.glob("TMessagesProj/src/main/res/drawable*/notification.webp") + glob.glob("TMessagesProj/src/main/res/drawable*/notification.png"):
+              os.remove(p)
+          for dest in [
+              "TMessagesProj/src/main/res/drawable/notification.xml",
+              "TMessagesProj/src/main/res/drawable/nagram_notification.xml",
+              "TMessagesProj/src/main/res/drawable/notification_neko.xml",
+              "TMessagesProj/src/main/res/drawable/nagram_logo.xml",
+              "TMessagesProj/src/main/res/drawable/nagram_logo_2.xml",
+          ]:
+              write(dest, plane_vec)
+          for pattern, content in [
+              ("TMessagesProj/src/main/res/drawable*/ic_nagram_animated*.xml", fg_vec),
+              ("TMessagesProj/src/main/res/drawable*/ic_launcher_nagram*_foreground.xml", fg_vec),
+              ("TMessagesProj/src/main/res/drawable*/ic_launcher_nagram*_monochrome.xml", fg_vec),
+              ("TMessagesProj/src/main/res/drawable*/ic_launcher_nagram*_background.xml", bg_vec),
+          ]:
+              for f in glob.glob(pattern):
+                  write(f, content)
+
+          # 4. Rebrand all string XMLs + add Anti-Delete & Edit History strings
+          def clean_brand(t):
+              for pat, rep in [(r'\bN-Config\b', 'Tezgram Settings'), (r'\bNagram\b', 'Tezgram'), (r'\bNekogram X\b', 'Tezgram'), (r'\bNekogramX\b', 'Tezgram'), (r'\bNekogram\b', 'Tezgram'), (r'\bNekoX\b', 'Tezgram')]:
+                  t = re.sub(pat, rep, t)
+              return t
+
+          for path in glob.glob("TMessagesProj/src/main/res/values*/strings.xml"):
+              txt = read(path)
+              new = re.sub(r'(<string\b[^>]*>)(.*?)(</string>)', lambda m: m.group(1) + re.sub(r'\bTelegram\b', 'Tezgram', m.group(2)) + m.group(3), txt, flags=re.S)
+              if new != txt:
+                  write(path, new)
+
+          for path in glob.glob("TMessagesProj/src/main/res/values*/strings_na.xml") + glob.glob("TMessagesProj/src/main/res/values*/strings_neko.xml") + glob.glob("TMessagesProj/src/main/res/values*/strings_nekox.xml"):
+              txt = read(path)
+              new = re.sub(r'(<string\b[^>]*>)(.*?)(</string>)', lambda m: m.group(1) + clean_brand(m.group(2)) + m.group(3), txt, flags=re.S)
+              if new != txt:
+                  write(path, new)
+
+          en_extra = """    <string name="TezgramAntiDelete">Save Deleted Messages</string>
+              <string name="TezgramAntiDeleteDesc">Keep messages deleted by others in chat and mark them as deleted.</string>
+              <string name="TezgramEditHistory">Save Edit History</string>
+              <string name="TezgramEditHistoryDesc">Keep previous versions when messages are edited. Tap a message to view Edit History.</string>
+              <string name="TezgramClearHistory">Clear Saved History</string>
+              <string name="TezgramClearHistoryDesc">Remove all locally saved deleted and edited message records</string>
+          </resources>"""
+          ru_extra = """    <string name="TezgramAntiDelete">Сохранять удалённые сообщения</string>
+              <string name="TezgramAntiDeleteDesc">Оставляет в чате сообщения, удалённые собеседником, с пометкой «удалено».</string>
+              <string name="TezgramEditHistory">История редактирования</string>
+              <string name="TezgramEditHistoryDesc">Сохраняет старые версии изменённых сообщений. Нажмите на сообщение → История правок.</string>
+              <string name="TezgramClearHistory">Очистить сохранённую историю</string>
+              <string name="TezgramClearHistoryDesc">Удалить все локально сохранённые удалённые и изменённые сообщения</string>
+          </resources>"""
+          replace_once("TMessagesProj/src/main/res/values/strings_na.xml", "</resources>", en_extra)
+          if os.path.exists("TMessagesProj/src/main/res/values-ru/strings_na.xml"):
+              replace_once("TMessagesProj/src/main/res/values-ru/strings_na.xml", "</resources>", ru_extra)
+
+          # 5. Generate Uzbek (Lotin) strings_na.xml, strings_neko.xml, strings_nekox.xml for BOTH values-uz and values-uz-rUZ
+          def xml_escape(val):
+              val = val.replace("&", "&amp;")
+              val = val.replace("&amp;lt;", "&lt;").replace("&amp;gt;", "&gt;").replace("&amp;amp;", "&amp;")
+              return val.replace("'", "\\'").replace('"', '\\"')
+
+          for fn in ["strings_na.xml", "strings_neko.xml", "strings_nekox.xml"]:
+              root = ET.parse(f"TMessagesProj/src/main/res/values/{fn}").getroot()
+              lines = ['<?xml version="1.0" encoding="utf-8"?>', '<resources>']
+              for el in root.findall("string"):
+                  if el.attrib.get("translatable") == "false":
+                      continue
+                  k = el.attrib["name"]
+                  if k in UZ:
+                      lines.append(f'    <string name="{k}">{xml_escape(UZ[k])}</string>')
+              lines.append('</resources>')
+              xml_out = "\n".join(lines) + "\n"
+              ET.fromstring(xml_out)
+              for vdir in ["values-uz", "values-uz-rUZ"]:
+                  write(f"TMessagesProj/src/main/res/{vdir}/{fn}", xml_out)
+
+          # 6. TezgramHistoryHelper.java (Anti-Delete + Edit History local SQLite)
+          helper_java = """package tw.nekomimi.nekogram.helpers;
+
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.ContentValues;
+          import android.content.Context;
+          import android.database.Cursor;
+          import android.database.sqlite.SQLiteDatabase;
+          import android.database.sqlite.SQLiteOpenHelper;
+          import android.text.TextUtils;
+          import android.widget.Toast;
+          import org.telegram.messenger.ApplicationLoader;
+          import org.telegram.messenger.FileLog;
+          import org.telegram.messenger.LocaleController;
+          import org.telegram.messenger.MessageObject;
+          import org.telegram.ui.ActionBar.AlertDialog;
+          import java.text.SimpleDateFormat;
+          import java.util.ArrayList;
+          import java.util.Date;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Set;
+          import java.util.concurrent.ConcurrentHashMap;
+
+          public final class TezgramHistoryHelper {
+              private static volatile HistoryDb dbHelper;
+              private static final Set<String> deletedCache = ConcurrentHashMap.newKeySet();
+              private static final Set<String> editedCache = ConcurrentHashMap.newKeySet();
+              private static volatile boolean initialized = false;
+
+              public static final class EditEntry {
+                  public final String text;
+                  public final long timestamp;
+                  public EditEntry(String text, long timestamp) { this.text = text; this.timestamp = timestamp; }
+              }
+
+              private static final class HistoryDb extends SQLiteOpenHelper {
+                  HistoryDb(Context ctx) { super(ctx, "tezgram_history.db", null, 1); }
+                  @Override public void onCreate(SQLiteDatabase db) {
+                      db.execSQL("CREATE TABLE IF NOT EXISTS deleted_msgs (account INTEGER, dialog_id INTEGER, msg_id INTEGER, deleted_at INTEGER, PRIMARY KEY (account, dialog_id, msg_id))");
+                      db.execSQL("CREATE TABLE IF NOT EXISTS edit_history (id INTEGER PRIMARY KEY AUTOINCREMENT, account INTEGER, dialog_id INTEGER, msg_id INTEGER, old_text TEXT, edited_at INTEGER)");
+                      db.execSQL("CREATE INDEX IF NOT EXISTS idx_edit_lookup ON edit_history (account, dialog_id, msg_id)");
+                  }
+                  @Override public void onUpgrade(SQLiteDatabase db, int o, int n) {}
+              }
+
+              private static synchronized void ensureInit() {
+                  if (initialized) return;
+                  try {
+                      if (ApplicationLoader.applicationContext == null) return;
+                      dbHelper = new HistoryDb(ApplicationLoader.applicationContext);
+                      SQLiteDatabase db = dbHelper.getReadableDatabase();
+                      try (Cursor c = db.rawQuery("SELECT account, dialog_id, msg_id FROM deleted_msgs", null)) {
+                          while (c.moveToNext()) deletedCache.add(key(c.getInt(0), c.getLong(1), c.getInt(2)));
+                      }
+                      try (Cursor c = db.rawQuery("SELECT DISTINCT account, dialog_id, msg_id FROM edit_history", null)) {
+                          while (c.moveToNext()) editedCache.add(key(c.getInt(0), c.getLong(1), c.getInt(2)));
+                      }
+                      initialized = true;
+                  } catch (Throwable t) { FileLog.e(t); }
+              }
+
+              private static String key(int a, long d, int m) { return a + ":" + d + ":" + m; }
+
+              public static void markDeleted(int account, long dialogId, List<Integer> ids) {
+                  if (ids == null || ids.isEmpty()) return;
+                  ensureInit();
+                  long now = System.currentTimeMillis() / 1000L;
+                  for (Integer id : ids) if (id != null) deletedCache.add(key(account, dialogId, id));
+                  if (dbHelper == null) return;
+                  try {
+                      SQLiteDatabase db = dbHelper.getWritableDatabase();
+                      db.beginTransaction();
+                      try {
+                          for (Integer id : ids) {
+                              if (id == null) continue;
+                              ContentValues cv = new ContentValues();
+                              cv.put("account", account); cv.put("dialog_id", dialogId); cv.put("msg_id", id); cv.put("deleted_at", now);
+                              db.insertWithOnConflict("deleted_msgs", null, cv, SQLiteDatabase.CONFLICT_IGNORE);
+                          }
+                          db.setTransactionSuccessful();
+                      } finally { db.endTransaction(); }
+                  } catch (Throwable t) { FileLog.e(t); }
+              }
+
+              public static boolean isDeleted(MessageObject msg) {
+                  if (msg == null || msg.messageOwner == null) return false;
+                  ensureInit();
+                  long keyDialogId = msg.getChannelId() != 0 ? -msg.getChannelId() : 0L;
+                  return deletedCache.contains(key(msg.currentAccount, keyDialogId, msg.getId()));
+              }
+
+              public static void saveEditVersion(int account, long dialogId, int msgId, String oldText, long timestamp) {
+                  if (TextUtils.isEmpty(oldText)) return;
+                  ensureInit();
+                  editedCache.add(key(account, dialogId, msgId));
+                  if (dbHelper == null) return;
+                  try {
+                      SQLiteDatabase db = dbHelper.getWritableDatabase();
+                      try (Cursor c = db.rawQuery("SELECT old_text FROM edit_history WHERE account=? AND dialog_id=? AND msg_id=? ORDER BY id DESC LIMIT 1",
+                              new String[]{String.valueOf(account), String.valueOf(dialogId), String.valueOf(msgId)})) {
+                          if (c.moveToFirst() && oldText.equals(c.getString(0))) return;
+                      }
+                      ContentValues cv = new ContentValues();
+                      cv.put("account", account); cv.put("dialog_id", dialogId); cv.put("msg_id", msgId);
+                      cv.put("old_text", oldText); cv.put("edited_at", timestamp > 0 ? timestamp : (System.currentTimeMillis() / 1000L));
+                      db.insert("edit_history", null, cv);
+                  } catch (Throwable t) { FileLog.e(t); }
+              }
+
+              public static boolean hasEditHistory(int account, long dialogId, int msgId) {
+                  ensureInit();
+                  return editedCache.contains(key(account, dialogId, msgId));
+              }
+
+              public static List<EditEntry> getEditHistory(int account, long dialogId, int msgId) {
+                  ensureInit();
+                  List<EditEntry> list = new ArrayList<>();
+                  if (dbHelper == null) return list;
+                  try {
+                      SQLiteDatabase db = dbHelper.getReadableDatabase();
+                      try (Cursor c = db.rawQuery("SELECT old_text, edited_at FROM edit_history WHERE account=? AND dialog_id=? AND msg_id=? ORDER BY id ASC",
+                              new String[]{String.valueOf(account), String.valueOf(dialogId), String.valueOf(msgId)})) {
+                          while (c.moveToNext()) list.add(new EditEntry(c.getString(0), c.getLong(1)));
+                      }
+                  } catch (Throwable t) { FileLog.e(t); }
+                  return list;
+              }
+
+              public static void clearAll() {
+                  ensureInit(); deletedCache.clear(); editedCache.clear();
+                  if (dbHelper == null) return;
+                  try {
+                      SQLiteDatabase db = dbHelper.getWritableDatabase();
+                      db.delete("deleted_msgs", null, null); db.delete("edit_history", null, null);
+                  } catch (Throwable t) { FileLog.e(t); }
+              }
+
+              private static String lang() {
+                  try {
+                      LocaleController.LocaleInfo info = LocaleController.getInstance().getCurrentLocaleInfo();
+                      if (info != null && info.shortName != null) return info.shortName.toLowerCase(Locale.US);
+                  } catch (Throwable ignored) {}
+                  return Locale.getDefault().getLanguage().toLowerCase(Locale.US);
+              }
+
+              public static String getDeletedLabel() {
+                  String l = lang();
+                  if (l.startsWith("uz")) return "o\\u2018chirilgan";
+                  if (l.startsWith("ru")) return "\\u0443\\u0434\\u0430\\u043b\\u0435\\u043d\\u043e";
+                  return "deleted";
+              }
+
+              public static String getEditHistoryMenuLabel() {
+                  String l = lang();
+                  if (l.startsWith("uz")) return "Tahrir tarixi";
+                  if (l.startsWith("ru")) return "\\u0418\\u0441\\u0442\\u043e\\u0440\\u0438\\u044f \\u043f\\u0440\\u0430\\u0432\\u043e\\u043a";
+                  return "Edit History";
+              }
+
+              public static void showEditHistoryDialog(Context context, int account, MessageObject msg) {
+                  if (context == null || msg == null) return;
+                  List<EditEntry> entries = getEditHistory(account, msg.getDialogId(), msg.getId());
+                  String l = lang();
+                  StringBuilder sb = new StringBuilder();
+                  SimpleDateFormat sdf = new SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault());
+                  int idx = 1;
+                  for (EditEntry e : entries) sb.append("#").append(idx++).append(" (").append(sdf.format(new Date(e.timestamp * 1000L))).append(")\\n").append(e.text).append("\\n\\n");
+                  String currentText = msg.messageOwner != null && msg.messageOwner.message != null ? msg.messageOwner.message : "";
+                  String curLabel = l.startsWith("uz") ? "Hozirgi matn:" : (l.startsWith("ru") ? "\\u0422\\u0435\\u043a\\u0443\\u0449\\u0438\\u0439 \\u0442\\u0435\\u043a\\u0441\\u0442:" : "Current:");
+                  sb.append(curLabel).append("\\n").append(currentText);
+                  String fullText = sb.toString().trim();
+                  AlertDialog.Builder builder = new AlertDialog.Builder(context);
+                  builder.setTitle(getEditHistoryMenuLabel());
+                  builder.setMessage(fullText);
+                  builder.setPositiveButton(l.startsWith("uz") ? "Yopish" : (l.startsWith("ru") ? "\\u0417\\u0430\\u043a\\u0440\\u044b\\u0442\\u044c" : "Close"), null);
+                  builder.setNeutralButton(l.startsWith("uz") ? "Nusxalash" : (l.startsWith("ru") ? "\\u041a\\u043e\\u043f\\u0438\\u0440\\u043e\\u0432\\u0430\\u0442\\u044c" : "Copy"), (d, w) -> {
+                      ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+                      if (cm != null) {
+                          cm.setPrimaryClip(ClipData.newPlainText("Tezgram", fullText));
+                          Toast.makeText(context, l.startsWith("uz") ? "Nusxalandi" : (l.startsWith("ru") ? "\\u0421\\u043a\\u043e\\u043f\\u0438\\u0440\\u043e\\u0432\\u0430\\u043d\\u043e" : "Copied"), Toast.LENGTH_SHORT).show();
+                      }
+                  });
+                  builder.show();
+              }
+
+              public static void confirmClearHistory(Context context) {
+                  if (context == null) return;
+                  String l = lang();
+                  AlertDialog.Builder builder = new AlertDialog.Builder(context);
+                  builder.setTitle(l.startsWith("uz") ? "Saqlangan tarixni tozalash" : (l.startsWith("ru") ? "\\u041e\\u0447\\u0438\\u0441\\u0442\\u0438\\u0442\\u044c \\u0438\\u0441\\u0442\\u043e\\u0440\\u0438\\u044e" : "Clear Saved History"));
+                  builder.setMessage(l.startsWith("uz") ? "O\\u2018chirilgan va tahrirlangan xabarlarning barcha mahalliy nusxalari o\\u2018chirilsinmi?" : (l.startsWith("ru") ? "\\u0423\\u0434\\u0430\\u043b\\u0438\\u0442\\u044c \\u0432\\u0441\\u0435 \\u0441\\u043e\\u0445\\u0440\\u0430\\u043d\\u0451\\u043d\\u043d\\u044b\\u0435 \\u0443\\u0434\\u0430\\u043b\\u0451\\u043d\\u043d\\u044b\\u0435 \\u0438 \\u0438\\u0437\\u043c\\u0435\\u043d\\u0451\\u043d\\u043d\\u044b\\u0435 \\u0441\\u043e\\u043e\\u0431\\u0449\\u0435\\u043d\\u0438\\u044f?" : "Remove all locally saved deleted and edited message records?"));
+                  builder.setPositiveButton(l.startsWith("uz") ? "Tozalash" : (l.startsWith("ru") ? "\\u041e\\u0447\\u0438\\u0441\\u0442\\u0438\\u0442\\u044c" : "Clear"), (d, w) -> {
+                      clearAll();
+                      Toast.makeText(context, l.startsWith("uz") ? "Tarix tozalandi" : (l.startsWith("ru") ? "\\u0418\\u0441\\u0442\\u043e\\u0440\\u0438\\u044f \\u043e\\u0447\\u0438\\u0449\\u0435\\u043d\\u0430" : "History cleared"), Toast.LENGTH_SHORT).show();
+                  });
+                  builder.setNegativeButton(l.startsWith("uz") ? "Bekor qilish" : (l.startsWith("ru") ? "\\u041e\\u0442\\u043c\\u0435\\u043d\\u0430" : "Cancel"), null);
+                  builder.show();
+              }
+          }
+          """
+          write("TMessagesProj/src/main/java/tw/nekomimi/nekogram/helpers/TezgramHistoryHelper.java", helper_java)
+
+          # 7. NaConfig.kt + NekoConfig.java + ConfigCellTextDetail.java
+          replace_once(
+              "TMessagesProj/src/main/kotlin/xyz/nextalone/nagram/NaConfig.kt",
+              '    val forceCopy =\n        addConfig(\n            "ForceCopy",\n            ConfigItem.configTypeBool,\n            false\n        )',
+              '    val tezgramAntiDelete = addConfig("TezgramAntiDelete", ConfigItem.configTypeBool, true)\n    val tezgramEditHistory = addConfig("TezgramEditHistory", ConfigItem.configTypeBool, true)\n    val tezgramClearHistory = addConfig("TezgramClearHistory", ConfigItem.configTypeString, "")\n    val forceCopy = addConfig("ForceCopy", ConfigItem.configTypeBool, true)'
+          )
+          neko_cfg = "TMessagesProj/src/main/java/tw/nekomimi/nekogram/NekoConfig.java"
+          s = read(neko_cfg)
+          for old, new in [
+              ('addConfig("showMessageDetails", configTypeBool, false)', 'addConfig("showMessageDetails", configTypeBool, true)'),
+              ('addConfig("enhancedFileLoader", configTypeBool, false)', 'addConfig("enhancedFileLoader", configTypeBool, true)'),
+              ('preferences.getBoolean("showGhostToggleInDrawer", false)', 'preferences.getBoolean("showGhostToggleInDrawer", true)'),
+              ('preferences.getBoolean("showMessageDetails", false)', 'preferences.getBoolean("showMessageDetails", true)'),
+          ]:
+              s = s.replace(old, new)
+          write(neko_cfg, s)
+          replace_once(
+              "TMessagesProj/src/main/java/tw/nekomimi/nekogram/config/cell/ConfigCellTextDetail.java",
+              "    public boolean isEnabled() {\n        return false;\n    }",
+              "    public boolean isEnabled() {\n        return onItemClickListener != null;\n    }"
+          )
+
+          # 8. Hook MessagesStorage, MessagesController, ChatMessageCell, ChatActivity & NekoChatSettingsActivity
+          ms_path = "TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java"
+          ms_method = """    public void saveTezgramEditHistory(final long dialogId, final ArrayList<TLRPC.Message> newMessages) {
+                  if (newMessages == null || newMessages.isEmpty() || !xyz.nextalone.nagram.NaConfig.INSTANCE.getTezgramEditHistory().Bool()) return;
+                  storageQueue.postRunnable(() -> {
+                      if (database == null) return;
+                      for (int i = 0; i < newMessages.size(); i++) {
+                          TLRPC.Message msg = newMessages.get(i);
+                          if (msg == null || msg.message == null) continue;
+                          SQLiteCursor cursor = null;
+                          try {
+                              cursor = database.queryFinalized("SELECT data FROM messages_v2 WHERE uid = " + dialogId + " AND mid = " + msg.id);
+                              if (cursor.next()) {
+                                  NativeByteBuffer data = cursor.byteBufferValue(0);
+                                  if (data != null) {
+                                      TLRPC.Message oldMsg = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
+                                      data.reuse();
+                                      if (oldMsg != null && oldMsg.message != null && !oldMsg.message.equals(msg.message)) {
+                                          tw.nekomimi.nekogram.helpers.TezgramHistoryHelper.saveEditVersion(currentAccount, dialogId, msg.id, oldMsg.message, oldMsg.edit_date > 0 ? oldMsg.edit_date : oldMsg.date);
+                                      }
+                                  }
+                              }
+                          } catch (Throwable e) { FileLog.e(e); } finally { if (cursor != null) cursor.dispose(); }
+                      }
+                  });
+              }
+          }"""
+          s = read(ms_path)
+          write(ms_path, s[:s.rfind("}")] + ms_method)
+
+          mc_path = "TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java"
+          replace_once(
+              mc_path,
+              "                getMessagesStorage().putMessages(messagesRes, editingMessages.keyAt(b), -2, 0, false, 0, 0);",
+              "                getMessagesStorage().saveTezgramEditHistory(editingMessages.keyAt(b), messagesRes.messages);\n                getMessagesStorage().putMessages(messagesRes, editingMessages.keyAt(b), -2, 0, false, 0, 0);"
+          )
+          replace_once(
+              mc_path,
+              "            if (deletedMessagesFinal != null) {\n                for (int a = 0, size = deletedMessagesFinal.size(); a < size; a++) {\n                    long dialogId = deletedMessagesFinal.keyAt(a);\n                    ArrayList<Integer> arrayList = deletedMessagesFinal.valueAt(a);\n                    if (arrayList == null) {\n                        continue;\n                    }\n                    getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, arrayList, -dialogId, false);",
+              "            if (deletedMessagesFinal != null) {\n                if (xyz.nextalone.nagram.NaConfig.INSTANCE.getTezgramAntiDelete().Bool()) {\n                    for (int a = 0, size = deletedMessagesFinal.size(); a < size; a++) {\n                        long dialogId = deletedMessagesFinal.keyAt(a);\n                        ArrayList<Integer> arrayList = deletedMessagesFinal.valueAt(a);\n                        if (arrayList != null && !arrayList.isEmpty()) tw.nekomimi.nekogram.helpers.TezgramHistoryHelper.markDeleted(currentAccount, dialogId, arrayList);\n                    }\n                    getNotificationCenter().postNotificationName(NotificationCenter.updateInterfaces, UPDATE_MASK_ALL);\n                } else {\n                for (int a = 0, size = deletedMessagesFinal.size(); a < size; a++) {\n                    long dialogId = deletedMessagesFinal.keyAt(a);\n                    ArrayList<Integer> arrayList = deletedMessagesFinal.valueAt(a);\n                    if (arrayList == null) {\n                        continue;\n                    }\n                    getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, arrayList, -dialogId, false);"
+          )
+          replace_once(
+              mc_path,
+              "                getNotificationsController().removeDeletedMessagesFromNotifications(deletedMessagesFinal, false);\n            }\n            if (deletedQuickRepliesMessagesFinal != null) {",
+              "                getNotificationsController().removeDeletedMessagesFromNotifications(deletedMessagesFinal, false);\n                }\n            }\n            if (deletedQuickRepliesMessagesFinal != null) {"
+          )
+          replace_once(
+              mc_path,
+              "        if (deletedMessages != null) {\n            for (int a = 0, size = deletedMessages.size(); a < size; a++) {",
+              "        if (deletedMessages != null && !xyz.nextalone.nagram.NaConfig.INSTANCE.getTezgramAntiDelete().Bool()) {\n            for (int a = 0, size = deletedMessages.size(); a < size; a++) {"
+          )
+
+          replace_once(
+              "TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java",
+              "        if (currentMessageObject.isStakedDice()) {",
+              '        if (tw.nekomimi.nekogram.helpers.TezgramHistoryHelper.isDeleted(currentMessageObject)) {\n            currentTimeString = TextUtils.concat(tw.nekomimi.nekogram.helpers.TezgramHistoryHelper.getDeletedLabel(), " \\u00b7 ", currentTimeString);\n        }\n        if (currentMessageObject.isStakedDice()) {'
+          )
+
+          ca_path = "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java"
+          replace_once(ca_path, "    public final static int nkbtn_detail = 2012;", "    public final static int nkbtn_detail = 2012;\n    public final static int tzbtn_edit_history = 2099;")
+          replace_once(
+              ca_path,
+              "            case nkbtn_detail: {\n                presentFragment(new MessageDetailsActivity(selectedObject));\n                break;\n            }",
+              "            case nkbtn_detail: {\n                presentFragment(new MessageDetailsActivity(selectedObject));\n                break;\n            }\n            case tzbtn_edit_history: {\n                tw.nekomimi.nekogram.helpers.TezgramHistoryHelper.showEditHistoryDialog(getParentActivity(), currentAccount, selectedObject);\n                break;\n            }"
+          )
+          s = read(ca_path)
+          t_menu = "                if (NekoConfig.showMessageDetails.Bool()) {\n                    items.add(LocaleController.getString(R.string.MessageDetails));\n                    options.add(nkbtn_detail);\n                    icons.add(R.drawable.msg_info);\n                }"
+          a_menu = t_menu + "\n                if (selectedObject != null && tw.nekomimi.nekogram.helpers.TezgramHistoryHelper.hasEditHistory(currentAccount, selectedObject.getDialogId(), selectedObject.getId())) {\n                    items.add(tw.nekomimi.nekogram.helpers.TezgramHistoryHelper.getEditHistoryMenuLabel());\n                    options.add(tzbtn_edit_history);\n                    icons.add(R.drawable.msg_edit);\n                }"
+          assert s.count(t_menu) >= 2
+          write(ca_path, s.replace(t_menu, a_menu))
+
+          replace_once(
+              "TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoChatSettingsActivity.java",
+              '    private final AbstractConfigCell header0 = cellGroup.appendCell(new ConfigCellHeader(LocaleController.getString("StickerSize")));',
+              '    private final AbstractConfigCell headerTezgram = cellGroup.appendCell(new ConfigCellHeader("Tezgram"));\n    private final AbstractConfigCell tezgramAntiDeleteRow = cellGroup.appendCell(new ConfigCellTextCheck(NaConfig.INSTANCE.getTezgramAntiDelete(), LocaleController.getString(R.string.TezgramAntiDeleteDesc)));\n    private final AbstractConfigCell tezgramEditHistoryRow = cellGroup.appendCell(new ConfigCellTextCheck(NaConfig.INSTANCE.getTezgramEditHistory(), LocaleController.getString(R.string.TezgramEditHistoryDesc)));\n    private final AbstractConfigCell tezgramClearHistoryRow = cellGroup.appendCell(new ConfigCellTextDetail(NaConfig.INSTANCE.getTezgramClearHistory(), (v, pos) -> tw.nekomimi.nekogram.helpers.TezgramHistoryHelper.confirmClearHistory(getParentActivity()), LocaleController.getString(R.string.TezgramClearHistoryDesc)));\n    private final AbstractConfigCell dividerTezgram = cellGroup.appendCell(new ConfigCellDivider());\n    private final AbstractConfigCell header0 = cellGroup.appendCell(new ConfigCellHeader(LocaleController.getString("StickerSize")));'
+          )
+          print("ALL TEZGRAM PATCHES APPLIED SUCCESSFULLY!")
           PYEOF
+          python3 /tmp/patch_tezgram.py
 
       - name: Build Native Tezgram APK
         working-directory: tezgram
         run: |
-          printf 'pluginManagement {\n  repositories {\n    maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }\n    google()\n    gradlePluginPortal()\n  }\n}\n' > buildSrc/settings.gradle.kts
-          find . -maxdepth 5 -name '*.gradle.kts' -exec sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }|g' {} +
-          find . -maxdepth 5 -name '*.gradle' -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2" }|g' {} +
+          printf 'pluginManagement {\n  repositories {\n    maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }\n    google()\n    gradlePluginPortal()\n    mavenCentral()\n  }\n}\n' > /tmp/pm.txt
+          find . -maxdepth 5 -name '*.gradle.kts' -exec sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }; mavenCentral()|g' {} +
+          find . -maxdepth 5 -name '*.gradle' -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2" }; mavenCentral()|g' {} +
           chmod +x gradlew
-          ./gradlew TMessagesProj:assembleRelease --build-cache --no-configuration-cache
+          ./gradlew TMessagesProj:assembleRelease --build-cache --no-configuration-cache --stacktrace
 
       - name: Upload Tezgram APK
         uses: actions/upload-artifact@v4
