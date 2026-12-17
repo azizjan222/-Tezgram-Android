@@ -87,10 +87,9 @@ jobs:
       - name: Build Native Tezgram APK
         working-directory: tezgram
         run: |
-          mkdir -p ~/.gradle/init.d
-          printf '%s\n' 'def m = "https://maven-central.storage-download.googleapis.com/maven2"' 'def fix = { r -> r.all { if (it instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository && it.url.toString().contains("repo.maven.apache.org")) it.setUrl(m) } }' 'beforeSettings { s -> s.pluginManagement.repositories.maven { url = m }; s.dependencyResolutionManagement.repositories.maven { url = m }; fix(s.pluginManagement.repositories); fix(s.dependencyResolutionManagement.repositories) }' 'allprojects { buildscript.repositories.maven { url = m }; repositories.maven { url = m }; fix(buildscript.repositories); fix(repositories) }' > ~/.gradle/init.d/mirror.gradle
-          sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }|g' buildSrc/build.gradle.kts
-          sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2" }|g' build.gradle settings.gradle
+          printf 'pluginManagement {\n  repositories {\n    maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }\n    google()\n    gradlePluginPortal()\n  }\n}\n' > buildSrc/settings.gradle.kts
+          find . -maxdepth 5 -name '*.gradle.kts' -exec sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }|g' {} +
+          find . -maxdepth 5 -name '*.gradle' -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2" }|g' {} +
           chmod +x gradlew
           ./gradlew TMessagesProj:assembleRelease --build-cache --no-configuration-cache
 
