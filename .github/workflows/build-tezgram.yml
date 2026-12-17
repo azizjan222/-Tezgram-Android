@@ -83,7 +83,20 @@ jobs:
             convert /tmp/tezgram_logo.png -resize "${s}x${s}!" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png"
             cp "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram_round.png"
           done
-
+         
+          sed-i 's/if (verifySign(env) != JNI_OK)/if (0)/' TMessagesProj/jni/jni.c
+          sed -i '/ssb\.setSpan(new ImageSpan(logoDrawable)/d' TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java
+          rm -f TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram_glass_blue_background.webp
+          for pair in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
+            d="${pair%%:*}"; s="${pair##*:}"
+            convert /tmp/tezgram_logo.png -resize "${s}x${s}!" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram_glass_blue_background.png"
+          done
+          python3 -c '
+          import glob
+          v = """<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="288dp" android:height="288dp" android:viewportWidth="288" android:viewportHeight="288"><path android:fillColor="#0B84FF" android:pathData="M76,144a68,68 0 1,0 136,0a68,68 0 1,0 -136,0Z"/><path android:fillColor="#FFFFFF" android:pathData="M188,108L104,140c-3.5,1.4 -3.5,6.2 0,7.6l21,8l9,26c1,3 5,3.8 7.3,1.6l12.6,-12.3l21.6,15.9c2.8,2 6.8,0.5 7.6,-3l10.7,-70.3C194.6,109.4 191.6,106.6 188,108zM175,125l-35.5,32l-1.9,14.7l-6,-18.5L175,125z"/><path android:fillColor="#FFFFFF" android:pathData="M96,162l20.8,-5.2l-18.2,9.5zM103,175l23.4,-7.4l-20.8,11.3z"/></vector>"""
+          for f in glob.glob("TMessagesProj/src/main/res/drawable/ic_nagram_animated*.xml"):
+            open(f, "w").write(v)
+          '
       - name: Build Native Tezgram APK
         working-directory: tezgram
         run: |
