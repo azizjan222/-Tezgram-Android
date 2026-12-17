@@ -58,45 +58,154 @@ jobs:
           EOF
 
           rm -f TMessagesProj/release.keystore && keytool -genkey -v -keystore TMessagesProj/release.keystore -alias tezgram -keyalg RSA -keysize 2048 -validity 10000 -storepass TezgramKey2026 -keypass TezgramKey2026 -dname "CN=Tezgram, OU=App, O=Tezgram, L=Tashkent, ST=Tashkent, C=UZ"
-
           sed -i "s/2000000000000/$(date +%s%N | cut -c1-13)/g" gradle.properties
-          sed -i 's|defaultConfig.applicationId = "xyz.nextalone.nagram"|defaultConfig.applicationId = "uz.tezgram.app"|' TMessagesProj/build.gradle
-          sed -i 's|String gramName = "Nagram"|String gramName = "Tezgram"|' TMessagesProj/build.gradle
-          sed -i 's/xyz\.nextalone\.nagram/uz.tezgram.app/g' TMessagesProj/google-services.json
-
-          python3 -c '
-          import glob, re
-          for path in glob.glob("TMessagesProj/src/main/res/values*/strings*.xml"):
-            txt = open(path, encoding="utf-8").read()
-            new = re.sub(r"(<string\b[^>]*>)(.*?)(</string>)", lambda m: m.group(1) + m.group(2).replace("Nagram", "Tezgram") + m.group(3), txt, flags=re.S)
-            if new != txt:
-              open(path, "w", encoding="utf-8").write(new)
-          '
 
           sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick > /dev/null
           curl -sSL https://tezgram-production.up.railway.app/pwa-512x512.png -o /tmp/tezgram_logo.png
-          rm -f TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_nagram.xml TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_nagram_round.xml
-          rm -f TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram.webp TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram_round.webp
-          for pair in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
-            d="${pair%%:*}"; s="${pair##*:}"
-            mkdir -p "TMessagesProj/src/main/res/mipmap-${d}"
-            convert /tmp/tezgram_logo.png -resize "${s}x${s}!" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png"
-            cp "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram_round.png"
-          done
-         
-          sed -i 's/if (verifySign(env) != JNI_OK)/if (0)/' TMessagesProj/jni/jni.c
-          sed -i '/ssb\.setSpan(new ImageSpan(logoDrawable)/d' TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java
-          rm -f TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram_glass_blue_background.webp
-          for pair in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
-            d="${pair%%:*}"; s="${pair##*:}"
-            convert /tmp/tezgram_logo.png -resize "${s}x${s}!" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram_glass_blue_background.png"
-          done
-          python3 -c '
-          import glob
-          v = """<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="288dp" android:height="288dp" android:viewportWidth="288" android:viewportHeight="288"><path android:fillColor="#0B84FF" android:pathData="M76,144a68,68 0 1,0 136,0a68,68 0 1,0 -136,0Z"/><path android:fillColor="#FFFFFF" android:pathData="M188,108L104,140c-3.5,1.4 -3.5,6.2 0,7.6l21,8l9,26c1,3 5,3.8 7.3,1.6l12.6,-12.3l21.6,15.9c2.8,2 6.8,0.5 7.6,-3l10.7,-70.3C194.6,109.4 191.6,106.6 188,108zM175,125l-35.5,32l-1.9,14.7l-6,-18.5L175,125z"/><path android:fillColor="#FFFFFF" android:pathData="M96,162l20.8,-5.2l-18.2,9.5zM103,175l23.4,-7.4l-20.8,11.3z"/></vector>"""
+
+          python3 << 'PYEOF'
+          import glob, os, re, shutil, subprocess
+
+          def sub_file(path, pairs):
+            txt = open(path, encoding="utf-8").read()
+            for old, new in pairs:
+              assert old in txt, f"NOT FOUND in {path}: {old!r}"
+              txt = txt.replace(old, new)
+            open(path, "w", encoding="utf-8").write(txt)
+
+          sub_file("TMessagesProj/jni/jni.c", [
+            ("if (verifySign(env) != JNI_OK)", "if (0)"),
+          ])
+          sub_file("TMessagesProj/build.gradle", [
+            ('defaultConfig.applicationId = "xyz.nextalone.nagram"', 'defaultConfig.applicationId = "uz.tezgram.app"'),
+            ('String gramName = "Nagram"', 'String gramName = "Tezgram"'),
+          ])
+          sub_file("TMessagesProj/google-services.json", [
+            ("xyz.nextalone.nagram", "uz.tezgram.app"),
+          ])
+          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/utils/UpdateUtil.kt", [
+            ('const val channelUsername = "nagram_channel"', 'const val channelUsername = "Tezgram_app"'),
+            ('const val channelUsernameTips = "NagramTips"', 'const val channelUsernameTips = "Tezgram_app"'),
+            ('const val wikiUrl = "https://na-wiki.xtaolabs.com"', 'const val wikiUrl = "https://t.me/Tezgram_app"'),
+          ])
+          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoSettingsActivity.java", [
+            ('channelTipsRow = addRow("channelTips");', 'channelTipsRow = -1;'),
+            ('sourceCodeRow = addRow("sourceCode");', 'sourceCodeRow = -1;'),
+            ('translationRow = addRow("translation");', 'translationRow = -1;'),
+            ('"https://github.com/NextAlone/Nagram"', '"https://t.me/Tezgram_app"'),
+            ('"https://xtaolabs.crowdin.com/nagram"', '"https://t.me/Tezgram_app"'),
+          ])
+          sub_file("TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java", [
+            ('return "Nagram v"', 'return "Tezgram v"'),
+            ('Environment.DIRECTORY_PICTURES), "Nagram")', 'Environment.DIRECTORY_PICTURES), "Tezgram")'),
+          ])
+          sub_file("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java", [
+            ('"https://github.com/NextAlone/Nagram/releases"', '"https://t.me/Tezgram_app"'),
+          ])
+          sub_file("TMessagesProj/src/main/java/org/telegram/messenger/UnifiedPushListenerServiceProvider.java", [
+            ('"Nagram Web Push"', '"Tezgram Web Push"'),
+          ])
+          sub_file("TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java", [
+            ('"https://t.me/NekogramX"', '"https://t.me/Tezgram_app"'),
+            ('"https://nagram.app/privacy/"', '"https://tezgram-production.up.railway.app"'),
+            ('"https://github.com/NextAlone/Nagram/releases"', '"https://t.me/Tezgram_app"'),
+            ('"Nagram-"', '"Tezgram-"'),
+          ])
+          sub_file("TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java", [
+            ('"https://github.com/NextAlone/Nagram/releases"', '"https://t.me/Tezgram_app"'),
+          ])
+          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/NekoXConfig.java", [
+            ('"https://github.com/NextAlone/Nagram#faq"', '"https://t.me/Tezgram_app"'),
+          ])
+          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/NekoConfig.java", [
+            ('"customSavePath", configTypeString, "Nagram"', '"customSavePath", configTypeString, "Tezgram"'),
+          ])
+          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/MessagesPreviewCell.java", [
+            ('"https://nagram.app"', '"https://t.me/Tezgram_app"'),
+            ('customName = "Nagram"', 'customName = "Tezgram"'),
+          ])
+          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoDebugSettingsActivity.java", [
+            ('"https://github.com/NextAlone/Nagram/releases"', '"https://t.me/Tezgram_app"'),
+          ])
+          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/utils/EnvUtil.kt", [
+            ('getExternalStoragePublicDirectory("Nagram")', 'getExternalStoragePublicDirectory("Tezgram")'),
+          ])
+          sub_file("TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java", [
+            ('ssb.setSpan(new ImageSpan(logoDrawable), 0, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);', '// Tezgram'),
+          ])
+          sub_file("TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java", [
+            ('if (title.equals(getString(R.string.NekoX)) && !NaConfig.INSTANCE.getUseSystemFontInTitle().Bool()) {', 'if (false) {'),
+          ])
+          sub_file("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/cell/ActionBarPreviewCell.java", [
+            ('if (title.equals(LocaleController.getString(R.string.NekoX)) && !NaConfig.INSTANCE.getUseSystemFontInTitle().Bool()) {', 'if (false) {'),
+          ])
+          sub_file("TMessagesProj/src/main/java/org/telegram/ui/Stories/DialogStoriesCell.java", [
+            ('        if (!hasOverlayText) {', '        if (currentTitle == null) currentTitle = LocaleController.getString(R.string.NekoX);\n        if (!hasOverlayText) {'),
+          ])
+
+          p_na = "TMessagesProj/src/main/kotlin/xyz/nextalone/nagram/NaConfig.kt"
+          na_txt = open(p_na, encoding="utf-8").read()
+          na_txt = re.sub(r'("UseSystemFontInTitle",\s*ConfigItem\.configTypeBool,\s*)false', r'\g<1>true', na_txt, count=1)
+          na_txt = re.sub(r'("NotificationIcon",\s*ConfigItem\.configTypeInt,\s*)1', r'\g<1>0', na_txt, count=1)
+          open(p_na, "w", encoding="utf-8").write(na_txt)
+
+          for path in glob.glob("TMessagesProj/src/main/res/values*/strings*.xml"):
+            txt = open(path, encoding="utf-8").read()
+            cfg_label = "Tezgram sozlamalari" if "values-uz" in path else ("Настройки Tezgram" if "values-ru" in path else "Tezgram Settings")
+            def repl_str(m):
+              tag, name, body = m.group(1), m.group(2), m.group(3)
+              if name in ("N_Config", "NekoSettings"):
+                return f"{tag}{cfg_label}</string>"
+              b = re.sub(r"Настройки N\b", "Настройки Tezgram", body)
+              b = re.sub(r"N-Config", cfg_label, b, flags=re.I)
+              b = re.sub(r"\b(Nagram|NekogramX|Nekogram|NekoX|NextAlone)\b", "Tezgram", b, flags=re.I)
+              return f"{tag}{b}</string>"
+            new_txt = re.sub(r'(<string\b[^>]*\bname="([^"]+)"[^>]*>)(.*?)</string>', repl_str, txt, flags=re.S)
+            if new_txt != txt:
+              open(path, "w", encoding="utf-8").write(new_txt)
+
+          notif_vec = '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:pathData="M20.6,4.1L3.3,10.8c-0.9,0.35 -0.9,1.6 0,1.95l4.4,1.65l1.9,5.5c0.25,0.7 1.15,0.85 1.65,0.35l2.7,-2.65l4.6,3.4c0.65,0.45 1.55,0.1 1.75,-0.7l2.2,-14.9C22.6,4.45 21.55,3.75 20.6,4.1zM17.8,7.9l-7.5,6.8l-0.4,3.1l-1.3,-3.9L17.8,7.9z"/><path android:fillColor="#FFFFFF" android:pathData="M2.2,15.6l4.2,-1.1l-3.6,2.1zM3.6,18.4l4.8,-1.6l-4.2,2.5z"/></vector>'
+          for pat in ["TMessagesProj/src/main/res/drawable-*/nagram_notification.png", "TMessagesProj/src/main/res/drawable-*/notification.webp", "TMessagesProj/src/main/res/drawable-*/notification_neko.webp"]:
+            for f in glob.glob(pat):
+              os.remove(f)
+          os.makedirs("TMessagesProj/src/main/res/drawable-anydpi", exist_ok=True)
+          for fn in ["nagram_notification.xml", "notification.xml", "notification_neko.xml"]:
+            open(f"TMessagesProj/src/main/res/drawable-anydpi/{fn}", "w").write(notif_vec)
+
+          splash_vec = '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="288dp" android:height="288dp" android:viewportWidth="288" android:viewportHeight="288"><path android:fillColor="#0B84FF" android:pathData="M76,144a68,68 0 1,0 136,0a68,68 0 1,0 -136,0Z"/><path android:fillColor="#FFFFFF" android:pathData="M188,108L104,140c-3.5,1.4 -3.5,6.2 0,7.6l21,8l9,26c1,3 5,3.8 7.3,1.6l12.6,-12.3l21.6,15.9c2.8,2 6.8,0.5 7.6,-3l10.7,-70.3C194.6,109.4 191.6,106.6 188,108zM175,125l-35.5,32l-1.9,14.7l-6,-18.5L175,125z"/><path android:fillColor="#FFFFFF" android:pathData="M96,162l20.8,-5.2l-18.2,9.5zM103,175l23.4,-7.4l-20.8,11.3z"/></vector>'
           for f in glob.glob("TMessagesProj/src/main/res/drawable/ic_nagram_animated*.xml"):
-            open(f, "w").write(v)
-          '
+            open(f, "w").write(splash_vec)
+          for f in ["TMessagesProj/src/main/res/drawable/nagram_logo.xml", "TMessagesProj/src/main/res/drawable/nagram_logo_2.xml"]:
+            if os.path.exists(f):
+              open(f, "w").write(notif_vec)
+
+          open("TMessagesProj/src/main/res/drawable/ic_launcher_nagram_background.xml", "w").write(
+            '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#0B84FF" android:pathData="M0,0h108v108h-108z"/></vector>'
+          )
+          def fg_vec(color):
+            return f'<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="{color}" android:pathData="M74,36L34,51.5c-1.7,0.7 -1.7,3 0,3.7l10,3.8l4.3,12.5c0.5,1.4 2.4,1.8 3.5,0.8l6,-5.9l10.3,7.6c1.3,1 3.3,0.2 3.7,-1.4l5.1,-33.7C77.2,36.7 75.8,35.3 74,36zM67.8,44.2l-17,15.3l-0.9,7l-2.9,-8.9L67.8,44.2z"/><path android:fillColor="{color}" android:pathData="M30,62l10,-2.5l-8.7,4.5zM33.5,68.2l11.2,-3.5l-10,5.4z"/></vector>'
+          for f in glob.glob("TMessagesProj/src/main/res/drawable/ic_launcher_nagram*foreground.xml"):
+            bg = f.replace("_foreground.xml", "_background.xml")
+            is_white_bg = os.path.exists(bg) and "#FFFFFFFF" in open(bg).read()
+            open(f, "w").write(fg_vec("#0B84FF" if is_white_bg else "#FFFFFF"))
+          for f in glob.glob("TMessagesProj/src/main/res/drawable/ic_launcher_nagram*monochrome.xml"):
+            open(f, "w").write(fg_vec("#FFFFFF"))
+
+          for f in ["TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_nagram.xml", "TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_nagram_round.xml"]:
+            if os.path.exists(f):
+              os.remove(f)
+          for d, s in [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)]:
+            tmp = f"/tmp/tz_{d}.png"
+            subprocess.run(["convert", "/tmp/tezgram_logo.png", "-resize", f"{s}x{s}!", tmp], check=True)
+            mdir = f"TMessagesProj/src/main/res/mipmap-{d}"
+            os.makedirs(mdir, exist_ok=True)
+            for f in glob.glob(f"{mdir}/ic_launcher_nagram*.webp"):
+              os.remove(f)
+              shutil.copyfile(tmp, f[:-5] + ".png")
+            shutil.copyfile(tmp, f"{mdir}/ic_launcher_nagram.png")
+            shutil.copyfile(tmp, f"{mdir}/ic_launcher_nagram_round.png")
+          PYEOF
+
       - name: Build Native Tezgram APK
         working-directory: tezgram
         run: |
