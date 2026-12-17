@@ -46,11 +46,15 @@ jobs:
           TG_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
+          if [ -z "$TG_API_ID" ] || [ -z "$TG_API_HASH" ]; then
+            echo "ERROR: TELEGRAM_API_ID or TELEGRAM_API_HASH GitHub Secret is empty!" >&2
+            exit 1
+          fi
           cat <<EOF > local.properties
           sdk.dir=$ANDROID_HOME
           ndk.dir=$ANDROID_HOME/ndk/27.2.12479018
-          TELEGRAM_API_ID=${TG_API_ID}
-          TELEGRAM_API_HASH=${TG_API_HASH}
+          TELEGRAM_APP_ID=${TG_API_ID}
+          TELEGRAM_APP_HASH=${TG_API_HASH}
           KEYSTORE_PASS=TezgramKey2026
           ALIAS_NAME=tezgram
           ALIAS_PASS=TezgramKey2026
@@ -75,6 +79,7 @@ jobs:
           curl -sSL https://tezgram-production.up.railway.app/pwa-512x512.png -o /tmp/tezgram_logo.png
           mkdir -p TMessagesProj/src/main/res/drawable-nodpi
           cp /tmp/tezgram_logo.png TMessagesProj/src/main/res/drawable-nodpi/tezgram_intro_logo.png
+          convert /tmp/tezgram_logo.png -resize 284x284! -alpha set \( -size 284x284 xc:none -fill white -draw "circle 142,142 142,1" \) -compose DstIn -composite -compose Over -background none -gravity center -extent 512x512 PNG32:TMessagesProj/src/main/res/drawable-nodpi/tezgram_splash_logo.png
 
           rm -f TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_nagram.xml TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_nagram_round.xml
           rm -f TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram.webp TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram_round.webp TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram_glass_blue_background.webp
@@ -249,15 +254,46 @@ jobs:
               assert old in s, f"Anchor not found in {p}: {old[:100]}"
               write(p, s.replace(old, new, 1))
 
-          # 1. Intro HD Logo (512x512, zero bleed crop) + Settings header
+          # 1. Intro HD Logo (512x512, zero bleed crop) + crisp native "Tezgram" titles everywhere (no squashed wordmark!)
+          intro_ui = "TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java"
           replace_once(
-              "TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java",
+              intro_ui,
               "Drawable drawable = ContextCompat.getDrawable(ApplicationLoader.applicationContext, R.mipmap.ic_launcher_nagram_glass_blue_background);\n            Bitmap layer = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);\n            int bleed = size / 4;",
               "Drawable drawable = ContextCompat.getDrawable(ApplicationLoader.applicationContext, R.drawable.tezgram_intro_logo);\n            Bitmap layer = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);\n            int bleed = 0;"
           )
+          replace_once(
+              intro_ui,
+              "        ssb.setSpan(new ImageSpan(logoDrawable), 0, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);",
+              "        // Tezgram: render crisp bold native title text instead of stretched wordmark"
+          )
+          replace_once(
+              "TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java",
+              "if (title.equals(getString(R.string.NekoX)) && !NaConfig.INSTANCE.getUseSystemFontInTitle().Bool()) {",
+              "if (false && title.equals(getString(R.string.NekoX)) && !NaConfig.INSTANCE.getUseSystemFontInTitle().Bool()) {"
+          )
+          replace_once(
+              "TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/cell/ActionBarPreviewCell.java",
+              "if (title.equals(LocaleController.getString(R.string.NekoX)) && !NaConfig.INSTANCE.getUseSystemFontInTitle().Bool()) {",
+              "if (false && title.equals(LocaleController.getString(R.string.NekoX)) && !NaConfig.INSTANCE.getUseSystemFontInTitle().Bool()) {"
+          )
+          stories_ui = "TMessagesProj/src/main/java/org/telegram/ui/Stories/DialogStoriesCell.java"
+          replace_once(
+              stories_ui,
+              "        if (!hasOverlayText) {\n            titleView.setText(currentTitle, animated && !LocaleController.isRTL);\n        }\n\n        animatorHasTitleText.setValue(!TextUtils.isEmpty(currentTitle) || hasOverlayText, animated);",
+              "        if (!hasOverlayText) {\n            titleView.setText(TextUtils.isEmpty(currentTitle) ? LocaleController.getString(R.string.NekoX) : currentTitle, animated && !LocaleController.isRTL);\n        }\n\n        animatorHasTitleText.setValue(true, animated);"
+          )
+          replace_once(
+              stories_ui,
+              "            titleView.setText(currentTitle, !LocaleController.isRTL);\n        }\n\n        animatorHasTitleText.setValue(hasOverlayText, true);",
+              "            titleView.setText(TextUtils.isEmpty(currentTitle) ? LocaleController.getString(R.string.NekoX) : currentTitle, !LocaleController.isRTL);\n        }\n\n        animatorHasTitleText.setValue(true, true);"
+          )
+          replace_once(
+              stories_ui,
+              "        if (telegramLogoView != null) {\n            telegramLogoView.setAlpha(logoAlpha);\n            telegramLogoView.setVisibility(logoAlpha > 0 ? VISIBLE : GONE);\n        }",
+              "        if (telegramLogoView != null) {\n            telegramLogoView.setAlpha(0f);\n            telegramLogoView.setVisibility(GONE);\n        }"
+          )
           settings_ui = "TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java"
           s = read(settings_ui)
-          s = re.sub(r'^.*ssb\.setSpan\(new ImageSpan\(logoDrawable\).*$', '', s, flags=re.M)
           s = s.replace("https://github.com/NextAlone/Nagram/releases", "https://t.me/Tezgram_app")
           write(settings_ui, s)
 
@@ -298,13 +334,18 @@ jobs:
               ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoDebugSettingsActivity.java", 'https://github.com/NextAlone/Nagram/releases', 'https://t.me/Tezgram_app'),
               ("TMessagesProj/src/main/java/xyz/nextalone/nagram/helper/BackupFileHelper.java", '.nagram-stickers.json', '.tezgram-stickers.json'),
               ("TMessagesProj/src/main/java/xyz/nextalone/nagram/helper/BackupFileHelper.java", '.nagram-settings.json', '.tezgram-settings.json'),
+              ("TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java", 'return "Nagram v"', 'return "Tezgram v"'),
+              ("TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java", 'Environment.DIRECTORY_PICTURES), "Nagram")', 'Environment.DIRECTORY_PICTURES), "Tezgram")'),
+              ("TMessagesProj/src/main/java/org/telegram/messenger/UnifiedPushListenerServiceProvider.java", '"Nagram Web Push"', '"Tezgram Web Push"'),
+              ("TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java", '"Nagram-"', '"Tezgram-"'),
+              ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/NekoXConfig.java", 'https://telegra.ph/NekoX-FAQ-03-31', 'https://t.me/Tezgram_app'),
           ]:
               if os.path.exists(fp):
                   s = read(fp)
                   if old in s:
                       write(fp, s.replace(old, new))
 
-          # 3. Replace ALL N notification, logo, splash, adaptive foreground & monochrome icons with Tezgram airplane
+          # 3. Replace ALL N notification, logo, splash, adaptive foreground & monochrome icons with Tezgram assets
           plane_vec = '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:pathData="M21.426,2.574a1.2,1.2 0,0 0,-1.24,-0.25L2.76,9.24a1.2,1.2 0,0 0,0.06,2.25l4.98,1.66 2.02,6.06a1.1,1.1 0,0 0,1.83,0.42l2.82,-2.82 4.62,3.41a1.2,1.2 0,0 0,1.89,-0.71l2.72,-15.72a1.2,1.2 0,0 0,-0.274,-1.216zM9.8,14.8l-0.4,3.1 -1.1,-3.6 9.9,-7.5 -8.4,8.0z"/></vector>'
           fg_vec = '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><group android:scaleX="2.3" android:scaleY="2.3" android:translateX="26.4" android:translateY="26.4"><path android:fillColor="#FFFFFF" android:pathData="M21.426,2.574a1.2,1.2 0,0 0,-1.24,-0.25L2.76,9.24a1.2,1.2 0,0 0,0.06,2.25l4.98,1.66 2.02,6.06a1.1,1.1 0,0 0,1.83,0.42l2.82,-2.82 4.62,3.41a1.2,1.2 0,0 0,1.89,-0.71l2.72,-15.72a1.2,1.2 0,0 0,-0.274,-1.216zM9.8,14.8l-0.4,3.1 -1.1,-3.6 9.9,-7.5 -8.4,8.0z"/></group></vector>'
           bg_vec = '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#0088CC" android:pathData="M0,0h108v108h-108z"/></vector>'
@@ -318,14 +359,26 @@ jobs:
               "TMessagesProj/src/main/res/drawable/nagram_logo_2.xml",
           ]:
               write(dest, plane_vec)
+          splash_bmp = '<?xml version="1.0" encoding="utf-8"?><bitmap xmlns:android="http://schemas.android.com/apk/res/android" android:src="@drawable/tezgram_splash_logo" android:gravity="center" />'
           for pattern, content in [
-              ("TMessagesProj/src/main/res/drawable*/ic_nagram_animated*.xml", fg_vec),
+              ("TMessagesProj/src/main/res/drawable*/ic_nagram_animated*.xml", splash_bmp),
               ("TMessagesProj/src/main/res/drawable*/ic_launcher_nagram*_foreground.xml", fg_vec),
               ("TMessagesProj/src/main/res/drawable*/ic_launcher_nagram*_monochrome.xml", fg_vec),
               ("TMessagesProj/src/main/res/drawable*/ic_launcher_nagram*_background.xml", bg_vec),
           ]:
               for f in glob.glob(pattern):
                   write(f, content)
+          for sp_style in [
+              "TMessagesProj/src/main/res/values-v31/styles.xml",
+              "TMessagesProj/src/main/res/values-night-v31/styles.xml",
+              "TMessagesProj/src/main/res/values-v31/nagram_splash_styles.xml",
+          ]:
+              if os.path.exists(sp_style):
+                  st = read(sp_style)
+                  st = re.sub(r'@drawable/ic_nagram_animated[a-z0-9_]*', '@drawable/tezgram_splash_logo', st)
+                  st = re.sub(r'@drawable/tg_splash_320', '@drawable/tezgram_splash_logo', st)
+                  st = re.sub(r'^.*windowSplashScreenIconBackgroundColor.*$\n?', '', st, flags=re.M)
+                  write(sp_style, st)
 
           # 4. Rebrand all string XMLs + add Anti-Delete & Edit History strings
           def clean_brand(t):
@@ -594,6 +647,11 @@ jobs:
               '    val forceCopy =\n        addConfig(\n            "ForceCopy",\n            ConfigItem.configTypeBool,\n            false\n        )',
               '    val tezgramAntiDelete = addConfig("TezgramAntiDelete", ConfigItem.configTypeBool, true)\n    val tezgramEditHistory = addConfig("TezgramEditHistory", ConfigItem.configTypeBool, true)\n    val tezgramClearHistory = addConfig("TezgramClearHistory", ConfigItem.configTypeString, "")\n    val forceCopy = addConfig("ForceCopy", ConfigItem.configTypeBool, true)'
           )
+          replace_once(
+              "TMessagesProj/src/main/kotlin/xyz/nextalone/nagram/NaConfig.kt",
+              '    val useSystemFontInTitle =\n        addConfig(\n            "UseSystemFontInTitle",\n            ConfigItem.configTypeBool,\n            false\n        )',
+              '    val useSystemFontInTitle = addConfig("UseSystemFontInTitle", ConfigItem.configTypeBool, true)'
+          )
           neko_cfg = "TMessagesProj/src/main/java/tw/nekomimi/nekogram/NekoConfig.java"
           s = read(neko_cfg)
           for old, new in [
@@ -679,7 +737,11 @@ jobs:
           t_menu = "                if (NekoConfig.showMessageDetails.Bool()) {\n                    items.add(LocaleController.getString(R.string.MessageDetails));\n                    options.add(nkbtn_detail);\n                    icons.add(R.drawable.msg_info);\n                }"
           a_menu = t_menu + "\n                if (selectedObject != null && tw.nekomimi.nekogram.helpers.TezgramHistoryHelper.hasEditHistory(currentAccount, selectedObject.getDialogId(), selectedObject.getId())) {\n                    items.add(tw.nekomimi.nekogram.helpers.TezgramHistoryHelper.getEditHistoryMenuLabel());\n                    options.add(tzbtn_edit_history);\n                    icons.add(R.drawable.msg_edit);\n                }"
           assert s.count(t_menu) >= 2
-          write(ca_path, s.replace(t_menu, a_menu))
+          s = s.replace(t_menu, a_menu)
+          t_menu2 = "            if (!selectedObject.isSponsored() && chatMode != MODE_QUICK_REPLIES && chatMode != MODE_SCHEDULED && NekoConfig.showMessageDetails.Bool()) {\n                items.add(LocaleController.getString(R.string.MessageDetails));\n                options.add(nkbtn_detail);\n                icons.add(R.drawable.msg_info);\n            }"
+          assert t_menu2 in s, "3rd nkbtn_detail menu block not found in ChatActivity"
+          s = s.replace(t_menu2, t_menu2 + "\n            if (selectedObject != null && tw.nekomimi.nekogram.helpers.TezgramHistoryHelper.hasEditHistory(currentAccount, selectedObject.getDialogId(), selectedObject.getId())) {\n                items.add(tw.nekomimi.nekogram.helpers.TezgramHistoryHelper.getEditHistoryMenuLabel());\n                options.add(tzbtn_edit_history);\n                icons.add(R.drawable.msg_edit);\n            }", 1)
+          write(ca_path, s)
 
           replace_once(
               "TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoChatSettingsActivity.java",
