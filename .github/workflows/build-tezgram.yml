@@ -57,7 +57,7 @@ jobs:
           ALIAS_PASS=TezgramKey2026
           EOF
 
-          keytool -genkey -v -keystore TMessagesProj/release.keystore -alias tezgram -keyalg RSA -keysize 2048 -validity 10000 -storepass TezgramKey2026 -keypass TezgramKey2026 -dname "CN=Tezgram, OU=App, O=Tezgram, L=Tashkent, ST=Tashkent, C=UZ"
+          rm -f TMessagesProj/release.keystore && keytool -genkey -v -keystore TMessagesProj/release.keystore -alias tezgram -keyalg RSA -keysize 2048 -validity 10000 -storepass TezgramKey2026 -keypass TezgramKey2026 -dname "CN=Tezgram, OU=App, O=Tezgram, L=Tashkent, ST=Tashkent, C=UZ"
 
           sed -i "s/2000000000000/$(date +%s%N | cut -c1-13)/g" gradle.properties
           sed -i 's|defaultConfig.applicationId = "xyz.nextalone.nagram"|defaultConfig.applicationId = "uz.tezgram.app"|' TMessagesProj/build.gradle
