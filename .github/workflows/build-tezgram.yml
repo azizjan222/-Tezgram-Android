@@ -84,7 +84,7 @@ jobs:
             cp "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram_round.png"
           done
          
-          sed-i 's/if (verifySign(env) != JNI_OK)/if (0)/' TMessagesProj/jni/jni.c
+          sed -i 's/if (verifySign(env) != JNI_OK)/if (0)/' TMessagesProj/jni/jni.c
           sed -i '/ssb\.setSpan(new ImageSpan(logoDrawable)/d' TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java
           rm -f TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram_glass_blue_background.webp
           for pair in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
