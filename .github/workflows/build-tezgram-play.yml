@@ -78,6 +78,7 @@ jobs:
           sed -i "s/def verCode = 1263/def verCode = ${PLAY_VER_CODE}/" TMessagesProj/build.gradle
           sed -i 's|defaultConfig.applicationId = "xyz.nextalone.nagram"|defaultConfig.applicationId = "uz.tezgram.app"|g' TMessagesProj/build.gradle
           sed -i 's|String gramName = "Nagram"|String gramName = "Tezgram"|' TMessagesProj/build.gradle
+          sed -i 's/minSdkVersion 23/minSdkVersion 24/' TMessagesProj/build.gradle
           sed -i 's/xyz\.nextalone\.nagram/uz.tezgram.app/g' TMessagesProj/google-services.json
           sed -i 's/if (verifySign(env) != JNI_OK)/if (0)/' TMessagesProj/jni/jni.c
 
