@@ -1,0 +1,335 @@
+name: Build Tezgram Google Play AAB
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: 'Google Play Version Code (har yangilanishda +1 oshiring)'
+        required: true
+        default: '1264'
+
+jobs:
+  build-play-aab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout Tezgram Repo
+        uses: actions/checkout@v4
+
+      - name: Maximize Build Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk/25.* /usr/local/lib/android/sdk/ndk/26.*
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Clone Official Telegram / Nagram Native Engine
+        run: |
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/NextAlone/Nagram.git tezgram
+
+      - name: Restore Gradle Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-tezgram-v2-${{ hashFiles('tezgram/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-tezgram-v2-
+
+      - name: Install Android SDK 36, NDK 27 & CMake
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Configure Tezgram Google Play Compliant AAB
+        working-directory: tezgram
+        env:
+          TG_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TG_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          PLAY_VER_CODE: ${{ github.event.inputs.version_code || '1264' }}
+        run: |
+          if [ -z "$TG_API_ID" ] || [ -z "$TG_API_HASH" ]; then
+            echo "ERROR: TELEGRAM_API_ID or TELEGRAM_API_HASH secret is empty!" >&2
+            exit 1
+          fi
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "ERROR: KEYSTORE_B64 secret is required for Google Play Upload Key!" >&2
+            exit 1
+          fi
+          cat <<EOF > local.properties
+          sdk.dir=$ANDROID_HOME
+          ndk.dir=$ANDROID_HOME/ndk/27.2.12479018
+          TELEGRAM_APP_ID=${TG_API_ID}
+          TELEGRAM_APP_HASH=${TG_API_HASH}
+          KEYSTORE_PASS=TezgramKey2026
+          ALIAS_NAME=tezgram
+          ALIAS_PASS=TezgramKey2026
+          EOF
+
+          rm -f TMessagesProj/release.keystore
+          echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > TMessagesProj/release.keystore
+
+          sed -i "s/2000000000000/$(date +%s%N | cut -c1-13)/g" gradle.properties
+          sed -i "s/def verCode = 1263/def verCode = ${PLAY_VER_CODE}/" TMessagesProj/build.gradle
+          sed -i 's|defaultConfig.applicationId = "xyz.nextalone.nagram"|defaultConfig.applicationId = "uz.tezgram.app"|g' TMessagesProj/build.gradle
+          sed -i 's|String gramName = "Nagram"|String gramName = "Tezgram"|' TMessagesProj/build.gradle
+          sed -i 's/xyz\.nextalone\.nagram/uz.tezgram.app/g' TMessagesProj/google-services.json
+          sed -i 's/if (verifySign(env) != JNI_OK)/if (0)/' TMessagesProj/jni/jni.c
+
+          sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick > /dev/null
+          curl -sSL https://tezgram-production.up.railway.app/pwa-512x512.png -o /tmp/tezgram_logo.png
+          mkdir -p TMessagesProj/src/main/res/drawable-nodpi
+          cp /tmp/tezgram_logo.png TMessagesProj/src/main/res/drawable-nodpi/tezgram_intro_logo.png
+          convert /tmp/tezgram_logo.png -resize 284x284! -alpha set \( -size 284x284 xc:none -fill white -draw "circle 142,142 142,1" \) -compose DstIn -composite -compose Over -background none -gravity center -extent 512x512 PNG32:TMessagesProj/src/main/res/drawable-nodpi/tezgram_splash_logo.png
+
+          rm -f TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_nagram.xml TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_nagram_round.xml
+          rm -f TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram.webp TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram_round.webp TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram_glass_blue_background.webp
+          for pair in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
+            d="${pair%%:*}"; s="${pair##*:}"
+            mkdir -p "TMessagesProj/src/main/res/mipmap-${d}"
+            convert /tmp/tezgram_logo.png -resize "${s}x${s}!" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png"
+            cp "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram_round.png"
+            cp "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram_glass_blue_background.png"
+          done
+
+          cat <<'PYEOF' > /tmp/patch_play.py
+          import glob, os, re, xml.etree.ElementTree as ET
+
+          def read(p):
+              with open(p, encoding="utf-8") as f:
+                  return f.read()
+
+          def write(p, s):
+              os.makedirs(os.path.dirname(p), exist_ok=True)
+              with open(p, "w", encoding="utf-8") as f:
+                  f.write(s)
+
+          def replace_once(p, old, new):
+              s = read(p)
+              assert old in s, f"Anchor not found in {p}: {old[:100]}"
+              write(p, s.replace(old, new, 1))
+
+          # Load 550+ Uzbek strings directly from build-tezgram.yml
+          main_wf = read("../.github/workflows/build-tezgram.yml")
+          m = re.search(r'UZ = \{\}\n\s*for line in """\n(.*?)\n\s*"""\.strip\(\)\.splitlines\(\):', main_wf, re.S)
+          assert m, "UZ table not found in build-tezgram.yml"
+          UZ = {}
+          for line in m.group(1).strip().splitlines():
+              for item in line.strip().split(";;"):
+                  if "=" in item:
+                      k, v = item.split("=", 1)
+                      UZ[k] = v
+          print(f"Loaded {len(UZ)} Uzbek translations")
+
+          # 1. Google Play AAB compatibility: disable ABI splits for bundle, filter ARM 32+64, strip REQUEST_INSTALL_PACKAGES, lock policy-safe mode
+          replace_once(
+              "TMessagesProj/build.gradle",
+              '            if (targetTask.contains("fdroid")) {',
+              '            if (targetTask.contains("fdroid") || targetTask.contains("bundle")) {'
+          )
+          replace_once(
+              "TMessagesProj/build.gradle",
+              '        versionCode verCode',
+              '        versionCode verCode\n        ndk {\n            abiFilters "armeabi-v7a", "arm64-v8a"\n        }'
+          )
+          replace_once(
+              "TMessagesProj/src/main/AndroidManifest.xml",
+              '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n',
+              ''
+          )
+          replace_once(
+              "TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoExperimentalSettingsActivity.java",
+              '        if (!NaConfig.INSTANCE.getShowHiddenFeature().Bool()) {',
+              '        if (true) {'
+          )
+
+          # 2. Tezgram HD Intro Logo + crisp native "Tezgram" titles everywhere
+          intro_ui = "TMessagesProj/src/main/java/org/telegram/ui/IntroActivity.java"
+          replace_once(
+              intro_ui,
+              "Drawable drawable = ContextCompat.getDrawable(ApplicationLoader.applicationContext, R.mipmap.ic_launcher_nagram_glass_blue_background);\n            Bitmap layer = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);\n            int bleed = size / 4;",
+              "Drawable drawable = ContextCompat.getDrawable(ApplicationLoader.applicationContext, R.drawable.tezgram_intro_logo);\n            Bitmap layer = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);\n            int bleed = 0;"
+          )
+          replace_once(
+              intro_ui,
+              "        ssb.setSpan(new ImageSpan(logoDrawable), 0, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);",
+              "        // Tezgram title"
+          )
+          replace_once(
+              "TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java",
+              "if (title.equals(getString(R.string.NekoX)) && !NaConfig.INSTANCE.getUseSystemFontInTitle().Bool()) {",
+              "if (false && title.equals(getString(R.string.NekoX)) && !NaConfig.INSTANCE.getUseSystemFontInTitle().Bool()) {"
+          )
+          replace_once(
+              "TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/cell/ActionBarPreviewCell.java",
+              "if (title.equals(LocaleController.getString(R.string.NekoX)) && !NaConfig.INSTANCE.getUseSystemFontInTitle().Bool()) {",
+              "if (false && title.equals(LocaleController.getString(R.string.NekoX)) && !NaConfig.INSTANCE.getUseSystemFontInTitle().Bool()) {"
+          )
+          stories_ui = "TMessagesProj/src/main/java/org/telegram/ui/Stories/DialogStoriesCell.java"
+          replace_once(
+              stories_ui,
+              "        if (!hasOverlayText) {\n            titleView.setText(currentTitle, animated && !LocaleController.isRTL);\n        }\n\n        animatorHasTitleText.setValue(!TextUtils.isEmpty(currentTitle) || hasOverlayText, animated);",
+              "        if (!hasOverlayText) {\n            titleView.setText(TextUtils.isEmpty(currentTitle) ? LocaleController.getString(R.string.NekoX) : currentTitle, animated && !LocaleController.isRTL);\n        }\n\n        animatorHasTitleText.setValue(true, animated);"
+          )
+          replace_once(
+              stories_ui,
+              "            titleView.setText(currentTitle, !LocaleController.isRTL);\n        }\n\n        animatorHasTitleText.setValue(hasOverlayText, true);",
+              "            titleView.setText(TextUtils.isEmpty(currentTitle) ? LocaleController.getString(R.string.NekoX) : currentTitle, !LocaleController.isRTL);\n        }\n\n        animatorHasTitleText.setValue(true, true);"
+          )
+          replace_once(
+              stories_ui,
+              "        if (telegramLogoView != null) {\n            telegramLogoView.setAlpha(logoAlpha);\n            telegramLogoView.setVisibility(logoAlpha > 0 ? VISIBLE : GONE);\n        }",
+              "        if (telegramLogoView != null) {\n            telegramLogoView.setAlpha(0f);\n            telegramLogoView.setVisibility(GONE);\n        }"
+          )
+          replace_once(
+              "TMessagesProj/src/main/kotlin/xyz/nextalone/nagram/NaConfig.kt",
+              '    val useSystemFontInTitle =\n        addConfig(\n            "UseSystemFontInTitle",\n            ConfigItem.configTypeBool,\n            false\n        )',
+              '    val useSystemFontInTitle = addConfig("UseSystemFontInTitle", ConfigItem.configTypeBool, true)'
+          )
+
+          # 3. Official channel @Tezgram_app + Privacy Policy URL + remove Nagram references
+          update_util = "TMessagesProj/src/main/java/tw/nekomimi/nekogram/utils/UpdateUtil.kt"
+          replace_once(
+              update_util,
+              "fun postCheckFollowTipsChannel(ctx: Context, currentAccount: Int) = UIUtil.runOnIoDispatcher {",
+              "fun postCheckFollowTipsChannel(ctx: Context, currentAccount: Int) = UIUtil.runOnIoDispatcher {\n        return@runOnIoDispatcher"
+          )
+          s = read(update_util)
+          s = s.replace('const val channelUsername = "nagram_channel"', 'const val channelUsername = "Tezgram_app"')
+          s = s.replace('const val channelUsernameTips = "NagramTips"', 'const val channelUsernameTips = "Tezgram_app"')
+          s = s.replace('const val wikiUrl = "https://na-wiki.xtaolabs.com"', 'const val wikiUrl = "https://t.me/Tezgram_app"')
+          write(update_util, s)
+
+          neko_settings = "TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoSettingsActivity.java"
+          s = read(neko_settings)
+          s = s.replace('channelTipsRow = addRow("channelTips");', 'channelTipsRow = -1;')
+          s = s.replace('sourceCodeRow = addRow("sourceCode");', 'sourceCodeRow = -1;')
+          s = s.replace('translationRow = addRow("translation");', 'translationRow = -1;')
+          s = s.replace('https://github.com/NextAlone/Nagram', 'https://t.me/Tezgram_app')
+          s = s.replace('https://xtaolabs.crowdin.com/nagram', 'https://t.me/Tezgram_app')
+          write(neko_settings, s)
+
+          privacy_url = "https://azizjan222.github.io/-Tezgram-Android/privacy.html"
+          for fp, old, new in [
+              ("TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java", 'path.startsWith("nasettings/")', 'path.startsWith("tezgramsettings/")'),
+              ("TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java", 'tg://t.me/nasettings', 'tg://t.me/tezgramsettings'),
+              ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/helpers/SettingsHelper.java", '"nasettings".equals(segments.get(0))', '"tezgramsettings".equals(segments.get(0))'),
+              ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/BaseNekoSettingsActivity.java", 'https://%s/nasettings/%s?p=and&r=%s', 'https://%s/tezgramsettings/%s?p=and&r=%s'),
+              ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoPasscodeSettingsActivity.java", 'https://t.me/nasettings/%s', 'https://t.me/tezgramsettings/%s'),
+              ("TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java", 'https://t.me/NekogramX', 'https://t.me/Tezgram_app'),
+              ("TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java", 'https://nagram.app/privacy/', privacy_url),
+              ("TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java", 'https://github.com/NextAlone/Nagram/releases', 'https://t.me/Tezgram_app'),
+              ("TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java", '"Nagram-"', '"Tezgram-"'),
+              ("TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java", 'https://github.com/NextAlone/Nagram/releases', 'https://t.me/Tezgram_app'),
+              ("TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java", 'https://github.com/NextAlone/Nagram/releases', 'https://t.me/Tezgram_app'),
+              ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/NekoXConfig.java", 'https://github.com/NextAlone/Nagram#faq', 'https://t.me/Tezgram_app'),
+              ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/NekoXConfig.java", 'https://telegra.ph/NekoX-FAQ-03-31', 'https://t.me/Tezgram_app'),
+              ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/MessagesPreviewCell.java", 'https://nagram.app', 'https://t.me/Tezgram_app'),
+              ("TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoDebugSettingsActivity.java", 'https://github.com/NextAlone/Nagram/releases', 'https://t.me/Tezgram_app'),
+              ("TMessagesProj/src/main/java/xyz/nextalone/nagram/helper/BackupFileHelper.java", '.nagram-stickers.json', '.tezgram-stickers.json'),
+              ("TMessagesProj/src/main/java/xyz/nextalone/nagram/helper/BackupFileHelper.java", '.nagram-settings.json', '.tezgram-settings.json'),
+              ("TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java", 'return "Nagram v"', 'return "Tezgram v"'),
+              ("TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java", 'Environment.DIRECTORY_PICTURES), "Nagram")', 'Environment.DIRECTORY_PICTURES), "Tezgram")'),
+              ("TMessagesProj/src/main/java/org/telegram/messenger/UnifiedPushListenerServiceProvider.java", '"Nagram Web Push"', '"Tezgram Web Push"'),
+          ]:
+              if os.path.exists(fp):
+                  s = read(fp)
+                  if old in s:
+                      write(fp, s.replace(old, new))
+
+          # 4. Replace Notification, Splash & Launcher icons
+          plane_vec = '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24"><path android:fillColor="#FFFFFF" android:pathData="M21.426,2.574a1.2,1.2 0,0 0,-1.24,-0.25L2.76,9.24a1.2,1.2 0,0 0,0.06,2.25l4.98,1.66 2.02,6.06a1.1,1.1 0,0 0,1.83,0.42l2.82,-2.82 4.62,3.41a1.2,1.2 0,0 0,1.89,-0.71l2.72,-15.72a1.2,1.2 0,0 0,-0.274,-1.216zM9.8,14.8l-0.4,3.1 -1.1,-3.6 9.9,-7.5 -8.4,8.0z"/></vector>'
+          fg_vec = '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><group android:scaleX="2.3" android:scaleY="2.3" android:translateX="26.4" android:translateY="26.4"><path android:fillColor="#FFFFFF" android:pathData="M21.426,2.574a1.2,1.2 0,0 0,-1.24,-0.25L2.76,9.24a1.2,1.2 0,0 0,0.06,2.25l4.98,1.66 2.02,6.06a1.1,1.1 0,0 0,1.83,0.42l2.82,-2.82 4.62,3.41a1.2,1.2 0,0 0,1.89,-0.71l2.72,-15.72a1.2,1.2 0,0 0,-0.274,-1.216zM9.8,14.8l-0.4,3.1 -1.1,-3.6 9.9,-7.5 -8.4,8.0z"/></group></vector>'
+          bg_vec = '<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#0088CC" android:pathData="M0,0h108v108h-108z"/></vector>'
+          splash_bmp = '<?xml version="1.0" encoding="utf-8"?><bitmap xmlns:android="http://schemas.android.com/apk/res/android" android:src="@drawable/tezgram_splash_logo" android:gravity="center" />'
+          for p in glob.glob("TMessagesProj/src/main/res/drawable*/nagram_notification.*") + glob.glob("TMessagesProj/src/main/res/drawable*/notification_neko.*") + glob.glob("TMessagesProj/src/main/res/drawable*/notification.webp") + glob.glob("TMessagesProj/src/main/res/drawable*/notification.png"):
+              os.remove(p)
+          for dest in [
+              "TMessagesProj/src/main/res/drawable/notification.xml",
+              "TMessagesProj/src/main/res/drawable/nagram_notification.xml",
+              "TMessagesProj/src/main/res/drawable/notification_neko.xml",
+              "TMessagesProj/src/main/res/drawable/nagram_logo.xml",
+              "TMessagesProj/src/main/res/drawable/nagram_logo_2.xml",
+          ]:
+              write(dest, plane_vec)
+          for pattern, content in [
+              ("TMessagesProj/src/main/res/drawable*/ic_nagram_animated*.xml", splash_bmp),
+              ("TMessagesProj/src/main/res/drawable*/ic_launcher_nagram*_foreground.xml", fg_vec),
+              ("TMessagesProj/src/main/res/drawable*/ic_launcher_nagram*_monochrome.xml", fg_vec),
+              ("TMessagesProj/src/main/res/drawable*/ic_launcher_nagram*_background.xml", bg_vec),
+          ]:
+              for f in glob.glob(pattern):
+                  write(f, content)
+          for sp_style in [
+              "TMessagesProj/src/main/res/values-v31/styles.xml",
+              "TMessagesProj/src/main/res/values-night-v31/styles.xml",
+              "TMessagesProj/src/main/res/values-v31/nagram_splash_styles.xml",
+          ]:
+              if os.path.exists(sp_style):
+                  st = read(sp_style)
+                  st = re.sub(r'@drawable/ic_nagram_animated[a-z0-9_]*', '@drawable/tezgram_splash_logo', st)
+                  st = re.sub(r'@drawable/tg_splash_320', '@drawable/tezgram_splash_logo', st)
+                  st = re.sub(r'^.*windowSplashScreenIconBackgroundColor.*$\n?', '', st, flags=re.M)
+                  write(sp_style, st)
+
+          # 5. Rebrand strings & generate Uzbek (values-uz & values-uz-rUZ)
+          def clean_brand(t):
+              for pat, rep in [(r'\bN-Config\b', 'Tezgram Settings'), (r'\bNagram\b', 'Tezgram'), (r'\bNekogram X\b', 'Tezgram'), (r'\bNekogramX\b', 'Tezgram'), (r'\bNekogram\b', 'Tezgram'), (r'\bNekoX\b', 'Tezgram')]:
+                  t = re.sub(pat, rep, t)
+              return t
+
+          for path in glob.glob("TMessagesProj/src/main/res/values*/strings.xml"):
+              txt = read(path)
+              new = re.sub(r'(<string\b[^>]*>)(.*?)(</string>)', lambda m: m.group(1) + re.sub(r'\bTelegram\b', 'Tezgram', m.group(2)) + m.group(3), txt, flags=re.S)
+              if new != txt:
+                  write(path, new)
+
+          for path in glob.glob("TMessagesProj/src/main/res/values*/strings_na.xml") + glob.glob("TMessagesProj/src/main/res/values*/strings_neko.xml") + glob.glob("TMessagesProj/src/main/res/values*/strings_nekox.xml"):
+              txt = read(path)
+              new = re.sub(r'(<string\b[^>]*>)(.*?)(</string>)', lambda m: m.group(1) + clean_brand(m.group(2)) + m.group(3), txt, flags=re.S)
+              if new != txt:
+                  write(path, new)
+
+          def xml_escape(val):
+              val = val.replace("&", "&amp;")
+              val = val.replace("&amp;lt;", "&lt;").replace("&amp;gt;", "&gt;").replace("&amp;amp;", "&amp;")
+              return val.replace("'", "\\'").replace('"', '\\"')
+
+          for fn in ["strings_na.xml", "strings_neko.xml", "strings_nekox.xml"]:
+              root = ET.parse(f"TMessagesProj/src/main/res/values/{fn}").getroot()
+              lines = ['<?xml version="1.0" encoding="utf-8"?>', '<resources>']
+              for el in root.findall("string"):
+                  if el.attrib.get("translatable") == "false":
+                      continue
+                  k = el.attrib["name"]
+                  if k in UZ:
+                      lines.append(f'    <string name="{k}">{xml_escape(UZ[k])}</string>')
+              lines.append('</resources>')
+              xml_out = "\n".join(lines) + "\n"
+              ET.fromstring(xml_out)
+              for vdir in ["values-uz", "values-uz-rUZ"]:
+                  write(f"TMessagesProj/src/main/res/{vdir}/{fn}", xml_out)
+
+          print("GOOGLE PLAY AAB PATCHES APPLIED SUCCESSFULLY!")
+          PYEOF
+          python3 /tmp/patch_play.py
+
+      - name: Build Google Play AAB Bundle
+        working-directory: tezgram
+        run: |
+          find . -maxdepth 5 -name '*.gradle.kts' -exec sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }; mavenCentral()|g' {} +
+          find . -maxdepth 5 -name '*.gradle' -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2" }; mavenCentral()|g' {} +
+          chmod +x gradlew
+          ./gradlew TMessagesProj:bundleRelease --build-cache --no-configuration-cache --stacktrace
+
+      - name: Upload Tezgram Play Store AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tezgram-PlayStore-AAB
+          if-no-files-found: error
+          path: tezgram/TMessagesProj/build/outputs/bundle/**/*.aab
