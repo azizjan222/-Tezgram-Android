@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version_code:
-        description: 'Google Play Version Code (har yangilanishda +1 oshiring)'
-        required: true
-        default: '1268'
+        description: 'Bo‘sh qoldiring — har yangilanishda o‘zi avtomatik +1 oshiradi'
+        required: false
+        default: ''
 
 jobs:
   build-play-aab:
@@ -18,9 +18,6 @@ jobs:
       CCACHE_MAXSIZE: "5G"
 
     steps:
-      - name: Checkout Tezgram Repo
-        uses: actions/checkout@v4
-
       - name: Maximize Build Disk Space
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk/25.* /usr/local/lib/android/sdk/ndk/26.*
@@ -55,13 +52,14 @@ jobs:
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
 
-      - name: Configure Tezgram Play AAB (Ghost + Anti-Delete + Edit History + Play Policy Safe)
+      - name: Configure Tezgram Play AAB (Auto-Sync Live Patch + Auto Version Code)
         working-directory: tezgram
         env:
           TG_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TG_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
-          PLAY_VER_CODE: ${{ github.event.inputs.version_code || '1268' }}
+          INPUT_VER_CODE: ${{ github.event.inputs.version_code }}
+          RUN_NUM: ${{ github.run_number }}
         run: |
           if [ -z "$TG_API_ID" ] || [ -z "$TG_API_HASH" ]; then
             echo "ERROR: TELEGRAM_API_ID or TELEGRAM_API_HASH secret is empty!" >&2
@@ -84,16 +82,29 @@ jobs:
           rm -f TMessagesProj/release.keystore
           echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > TMessagesProj/release.keystore
 
+          BASE_VER=$(grep -oE 'def verCode = [0-9]+' TMessagesProj/build.gradle | grep -oE '[0-9]+' | head -n1 || echo 1267)
+          if [ "${BASE_VER:-0}" -lt 1267 ]; then
+            BASE_VER=1267
+          fi
+          if [ -n "$INPUT_VER_CODE" ]; then
+            FINAL_VER_CODE="$INPUT_VER_CODE"
+          else
+            FINAL_VER_CODE=$((BASE_VER + RUN_NUM))
+          fi
+          echo "FINAL_VER_CODE=${FINAL_VER_CODE}" >> "$GITHUB_ENV"
+          echo ">>> TEZGRAM PLAY AUTO VERSION CODE: ${FINAL_VER_CODE}"
+
           sed -i "s/2000000000000/$(date +%s%N | cut -c1-13)/g" gradle.properties
-          sed -i "s/def verCode = [0-9]*/def verCode = ${PLAY_VER_CODE}/" TMessagesProj/build.gradle
+          sed -i "s/def verCode = [0-9]*/def verCode = ${FINAL_VER_CODE}/" TMessagesProj/build.gradle
           sed -i 's|defaultConfig.applicationId = "xyz.nextalone.nagram"|defaultConfig.applicationId = "uz.tezgram.app"|g' TMessagesProj/build.gradle
           sed -i 's|String gramName = "Nagram"|String gramName = "Tezgram"|' TMessagesProj/build.gradle
           sed -i 's/minSdkVersion 23/minSdkVersion 24/' TMessagesProj/build.gradle
           sed -i 's/xyz\.nextalone\.nagram/uz.tezgram.app/g' TMessagesProj/google-services.json
           sed -i 's/if (verifySign(env) != JNI_OK)/if (0)/' TMessagesProj/jni/jni.c
 
+          TS=$(date +%s)
           sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick > /dev/null
-          curl -sSL https://tezgram-production.up.railway.app/pwa-512x512.png -o /tmp/tezgram_logo.png
+          curl -fsSL --retry 5 --retry-delay 5 "https://tezgram-production.up.railway.app/pwa-512x512.png?t=${TS}" -o /tmp/tezgram_logo.png
           mkdir -p TMessagesProj/src/main/res/drawable-nodpi
           cp /tmp/tezgram_logo.png TMessagesProj/src/main/res/drawable-nodpi/tezgram_intro_logo.png
           convert /tmp/tezgram_logo.png -resize 284x284! -alpha set \( -size 284x284 xc:none -fill white -draw "circle 142,142 142,1" \) -compose DstIn -composite -compose Over -background none -gravity center -extent 512x512 PNG32:TMessagesProj/src/main/res/drawable-nodpi/tezgram_splash_logo.png
@@ -114,106 +125,14 @@ jobs:
             cp "/tmp/tz_icon_${d}.png" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram_glass_blue_background.png"
           done
 
-          # 1. Run full Tezgram patch (552 Uzbek strings + Branding + Ghost + Anti-Delete + Edit History)
-          python3 - <<'RUNMAIN'
-          import re, subprocess
-          wf = open("../.github/workflows/build-tezgram.yml", encoding="utf-8").read()
-          m = re.search(r"cat <<'PYEOF' > /tmp/patch_tezgram\.py\n(.*?)\n          PYEOF", wf, re.S)
-          assert m, "Could not extract patch_tezgram.py from build-tezgram.yml"
-          py_code = "\n".join(line[10:] if line.startswith("          ") else line for line in m.group(1).splitlines()) + "\n"
-          open("/tmp/patch_tezgram.py", "w", encoding="utf-8").write(py_code)
-          subprocess.run(["python3", "/tmp/patch_tezgram.py"], check=True)
-          RUNMAIN
+          # Fetch latest auto-synced Tezgram + Google Play compliance patches from live Tezgram server
+          curl -fsSL --retry 5 --retry-delay 5 "https://tezgram-production.up.railway.app/playstore/patch_tezgram.py?t=${TS}" -o /tmp/patch_tezgram.py
+          head -n 1 /tmp/patch_tezgram.py | grep -q "# TEZGRAM_PATCH_MAIN_OK" || { echo "ERROR: Invalid patch_tezgram.py downloaded!" >&2; exit 1; }
+          python3 /tmp/patch_tezgram.py
 
-          # 2. Apply Google Play AAB Compliance Layer (keep Ghost, Anti-Delete & Edit History; remove Play-ban items)
-          python3 - <<'PLAYEOF'
-          def read(p):
-              with open(p, encoding="utf-8") as f:
-                  return f.read()
-
-          def write(p, s):
-              with open(p, "w", encoding="utf-8") as f:
-                  f.write(s)
-
-          def replace_once(p, old, new):
-              s = read(p)
-              assert old in s, f"Anchor not found in {p}: {old[:100]}"
-              write(p, s.replace(old, new, 1))
-
-          # AAB bundle config (disable ABI splits for bundleRelease + include ARM 32 & 64-bit)
-          replace_once(
-              "TMessagesProj/build.gradle",
-              '            if (targetTask.contains("fdroid")) {',
-              '            if (targetTask.contains("fdroid") || targetTask.contains("bundle")) {'
-          )
-          replace_once(
-              "TMessagesProj/build.gradle",
-              '        versionCode verCode',
-              '        versionCode verCode\n        ndk {\n            abiFilters "armeabi-v7a", "arm64-v8a"\n        }'
-          )
-
-          # Strip REQUEST_INSTALL_PACKAGES (required by Google Play)
-          replace_once(
-              "TMessagesProj/src/main/AndroidManifest.xml",
-              '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n',
-              ''
-          )
-
-          # Keep Ghost Mode & Enhanced File Loader active, but hide Play-ban bypasses (localPremium, forceCopy, disableFlagSecure, hideSponsoredMessage)
-          replace_once(
-              "TMessagesProj/src/main/kotlin/xyz/nextalone/nagram/NaConfig.kt",
-              'val forceCopy = addConfig("ForceCopy", ConfigItem.configTypeBool, true)',
-              'val forceCopy = addConfig("ForceCopy", ConfigItem.configTypeBool, false)'
-          )
-          exp_path = "TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoExperimentalSettingsActivity.java"
-          replace_once(exp_path, '        if (!NaConfig.INSTANCE.getShowHiddenFeature().Bool()) {', '        if (true) {')
-          replace_once(exp_path, '            cellGroup.rows.remove(externalGhostModeRow);\n', '')
-          replace_once(exp_path, '            cellGroup.rows.remove(enhancedFileLoaderRow);\n', '')
-          replace_once(exp_path, '            NekoConfig.setGhostMode(false);\n', '')
-
-          # Point in-app Privacy Policy directly to Tezgram Privacy Policy
-          replace_once(
-              "TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java",
-              'https://telegram.org/privacy',
-              'https://azizjan222.github.io/-Tezgram-Android/privacy.html'
-          )
-
-          # Google Play Policy: disable self-APK downloading from Telegram channel & route Update checks to Play Store
-          play_url = "https://play.google.com/store/apps/details?id=uz.tezgram.app"
-          replace_once(
-              "TMessagesProj/src/main/java/tw/nekomimi/nekogram/helpers/remote/UpdateHelper.java",
-              '    public void checkNewVersionAvailable(Delegate delegate, boolean updateAlways_) {\n        updateAlways = updateAlways_;\n        load(delegate);\n    }',
-              '    public void checkNewVersionAvailable(Delegate delegate, boolean updateAlways_) {\n        if (delegate != null) delegate.onTLResponse(null, null);\n    }'
-          )
-          replace_once(
-              "TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java",
-              '    public void checkAppUpdate(boolean force, Browser.Progress progress, boolean updateAlways) {',
-              '    public void checkAppUpdate(boolean force, Browser.Progress progress, boolean updateAlways) {\n        if (progress != null) progress.end();\n        if (force) {\n            Browser.openUrl(LaunchActivity.this, "' + play_url + '");\n        }\n        SharedConfig.setNewAppVersionAvailable(null);\n        if (true) return;'
-          )
-          replace_once(
-              "TMessagesProj/src/main/java/tw/nekomimi/nekogram/NekoXConfig.java",
-              'public static int autoUpdateReleaseChannel = preferences.getInt("autoUpdateReleaseChannel", 1);',
-              'public static int autoUpdateReleaseChannel = 0;'
-          )
-          pa_u = "TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java"
-          replace_once(pa_u, 'Browser.openUrl(ProfileActivity.this.getParentActivity(), "https://t.me/Tezgram_app");', f'Browser.openUrl(ProfileActivity.this.getParentActivity(), "{play_url}");')
-          replace_once(pa_u, 'Browser.openUrl(context, "tg://update");', f'Browser.openUrl(ProfileActivity.this.getParentActivity(), "{play_url}");')
-          replace_once(pa_u, 'o.add(R.drawable.update_black_24, LocaleController.getString(R.string.AutoCheckUpdateSwitch) + currentChannel, () -> {', 'if (false) o.add(R.drawable.update_black_24, LocaleController.getString(R.string.AutoCheckUpdateSwitch) + currentChannel, () -> {')
-          sa_u = "TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java"
-          replace_once(sa_u, 'Browser.openUrl(getContext(), "https://t.me/Tezgram_app");', f'Browser.openUrl(getContext(), "{play_url}");')
-          replace_once(sa_u, 'Browser.openUrl(getContext(), "tg://update");', f'Browser.openUrl(getContext(), "{play_url}");')
-          replace_once(sa_u, 'o.add(R.drawable.update_black_24, LocaleController.getString(R.string.AutoCheckUpdateSwitch) + currentChannel, () -> {', 'if (false) o.add(R.drawable.update_black_24, LocaleController.getString(R.string.AutoCheckUpdateSwitch) + currentChannel, () -> {')
-          nd_u = "TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoDebugSettingsActivity.java"
-          replace_once(nd_u, 'Browser.openUrl(getParentActivity(), "https://t.me/Tezgram_app");', f'Browser.openUrl(getParentActivity(), "{play_url}");')
-          replace_once(nd_u, 'Browser.openUrl(getParentActivity(), "tg://update");', f'Browser.openUrl(getParentActivity(), "{play_url}");')
-          replace_once(nd_u, 'super("AutoCheckUpdateSwitch", configTypeInt, 1);', 'super("AutoCheckUpdateSwitch", configTypeInt, 0);')
-          replace_once(
-              nd_u,
-              '    private final AbstractConfigCell autoUpdateChannelRow = cellGroup.appendCell(new ConfigCellSelectBox(\n            "AutoCheckUpdateSwitch",\n            new AutoUpdateChannelConfigItem(),\n            autoUpdateChannelOptions,\n            null));',
-              '    private final AbstractConfigCell autoUpdateChannelRow = new ConfigCellSelectBox(\n            "AutoCheckUpdateSwitch",\n            new AutoUpdateChannelConfigItem(),\n            autoUpdateChannelOptions,\n            null);'
-          )
-          print("PLAY STORE AAB COMPLIANCE LAYER APPLIED SUCCESSFULLY!")
-          PLAYEOF
+          curl -fsSL --retry 5 --retry-delay 5 "https://tezgram-production.up.railway.app/playstore/patch_play.py?t=${TS}" -o /tmp/patch_play.py
+          head -n 1 /tmp/patch_play.py | grep -q "# TEZGRAM_PATCH_PLAY_OK" || { echo "ERROR: Invalid patch_play.py downloaded!" >&2; exit 1; }
+          python3 /tmp/patch_play.py
 
       - name: Build Google Play AAB Bundle
         working-directory: tezgram
@@ -226,6 +145,6 @@ jobs:
       - name: Upload Tezgram Play Store AAB
         uses: actions/upload-artifact@v4
         with:
-          name: Tezgram-PlayStore-AAB
+          name: Tezgram-PlayStore-AAB-v${{ env.FINAL_VER_CODE }}
           if-no-files-found: error
           path: tezgram/TMessagesProj/build/outputs/bundle/**/*.aab
