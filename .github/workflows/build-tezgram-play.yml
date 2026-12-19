@@ -6,7 +6,7 @@ on:
       version_code:
         description: 'Google Play Version Code (har yangilanishda +1 oshiring)'
         required: true
-        default: '1265'
+        default: '1268'
 
 jobs:
   build-play-aab:
@@ -61,7 +61,7 @@ jobs:
           TG_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TG_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
-          PLAY_VER_CODE: ${{ github.event.inputs.version_code || '1265' }}
+          PLAY_VER_CODE: ${{ github.event.inputs.version_code || '1268' }}
         run: |
           if [ -z "$TG_API_ID" ] || [ -z "$TG_API_HASH" ]; then
             echo "ERROR: TELEGRAM_API_ID or TELEGRAM_API_HASH secret is empty!" >&2
@@ -85,7 +85,7 @@ jobs:
           echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > TMessagesProj/release.keystore
 
           sed -i "s/2000000000000/$(date +%s%N | cut -c1-13)/g" gradle.properties
-          sed -i "s/def verCode = 1263/def verCode = ${PLAY_VER_CODE}/" TMessagesProj/build.gradle
+          sed -i "s/def verCode = [0-9]*/def verCode = ${PLAY_VER_CODE}/" TMessagesProj/build.gradle
           sed -i 's|defaultConfig.applicationId = "xyz.nextalone.nagram"|defaultConfig.applicationId = "uz.tezgram.app"|g' TMessagesProj/build.gradle
           sed -i 's|String gramName = "Nagram"|String gramName = "Tezgram"|' TMessagesProj/build.gradle
           sed -i 's/minSdkVersion 23/minSdkVersion 24/' TMessagesProj/build.gradle
@@ -99,13 +99,19 @@ jobs:
           convert /tmp/tezgram_logo.png -resize 284x284! -alpha set \( -size 284x284 xc:none -fill white -draw "circle 142,142 142,1" \) -compose DstIn -composite -compose Over -background none -gravity center -extent 512x512 PNG32:TMessagesProj/src/main/res/drawable-nodpi/tezgram_splash_logo.png
 
           rm -f TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_nagram.xml TMessagesProj/src/main/res/mipmap-anydpi-v26/ic_launcher_nagram_round.xml
-          rm -f TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram.webp TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram_round.webp TMessagesProj/src/main/res/mipmap-*/ic_launcher_nagram_glass_blue_background.webp
           for pair in "mdpi:48" "hdpi:72" "xhdpi:96" "xxhdpi:144" "xxxhdpi:192"; do
             d="${pair%%:*}"; s="${pair##*:}"
             mkdir -p "TMessagesProj/src/main/res/mipmap-${d}"
-            convert /tmp/tezgram_logo.png -resize "${s}x${s}!" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png"
-            cp "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram_round.png"
-            cp "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram_glass_blue_background.png"
+            convert /tmp/tezgram_logo.png -resize "${s}x${s}!" "/tmp/tz_icon_${d}.png"
+            for wf_icon in TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram*.webp; do
+              [ -f "$wf_icon" ] || continue
+              base="${wf_icon%.webp}"
+              rm -f "$wf_icon"
+              cp "/tmp/tz_icon_${d}.png" "${base}.png"
+            done
+            cp "/tmp/tz_icon_${d}.png" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram.png"
+            cp "/tmp/tz_icon_${d}.png" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram_round.png"
+            cp "/tmp/tz_icon_${d}.png" "TMessagesProj/src/main/res/mipmap-${d}/ic_launcher_nagram_glass_blue_background.png"
           done
 
           # 1. Run full Tezgram patch (552 Uzbek strings + Branding + Ghost + Anti-Delete + Edit History)
@@ -170,6 +176,41 @@ jobs:
               "TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java",
               'https://telegram.org/privacy',
               'https://azizjan222.github.io/-Tezgram-Android/privacy.html'
+          )
+
+          # Google Play Policy: disable self-APK downloading from Telegram channel & route Update checks to Play Store
+          play_url = "https://play.google.com/store/apps/details?id=uz.tezgram.app"
+          replace_once(
+              "TMessagesProj/src/main/java/tw/nekomimi/nekogram/helpers/remote/UpdateHelper.java",
+              '    public void checkNewVersionAvailable(Delegate delegate, boolean updateAlways_) {\n        updateAlways = updateAlways_;\n        load(delegate);\n    }',
+              '    public void checkNewVersionAvailable(Delegate delegate, boolean updateAlways_) {\n        if (delegate != null) delegate.onTLResponse(null, null);\n    }'
+          )
+          replace_once(
+              "TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java",
+              '    public void checkAppUpdate(boolean force, Browser.Progress progress, boolean updateAlways) {',
+              '    public void checkAppUpdate(boolean force, Browser.Progress progress, boolean updateAlways) {\n        if (progress != null) progress.end();\n        if (force) {\n            Browser.openUrl(LaunchActivity.this, "' + play_url + '");\n        }\n        SharedConfig.setNewAppVersionAvailable(null);\n        if (true) return;'
+          )
+          replace_once(
+              "TMessagesProj/src/main/java/tw/nekomimi/nekogram/NekoXConfig.java",
+              'public static int autoUpdateReleaseChannel = preferences.getInt("autoUpdateReleaseChannel", 1);',
+              'public static int autoUpdateReleaseChannel = 0;'
+          )
+          pa_u = "TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java"
+          replace_once(pa_u, 'Browser.openUrl(ProfileActivity.this.getParentActivity(), "https://t.me/Tezgram_app");', f'Browser.openUrl(ProfileActivity.this.getParentActivity(), "{play_url}");')
+          replace_once(pa_u, 'Browser.openUrl(context, "tg://update");', f'Browser.openUrl(ProfileActivity.this.getParentActivity(), "{play_url}");')
+          replace_once(pa_u, 'o.add(R.drawable.update_black_24, LocaleController.getString(R.string.AutoCheckUpdateSwitch) + currentChannel, () -> {', 'if (false) o.add(R.drawable.update_black_24, LocaleController.getString(R.string.AutoCheckUpdateSwitch) + currentChannel, () -> {')
+          sa_u = "TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java"
+          replace_once(sa_u, 'Browser.openUrl(getContext(), "https://t.me/Tezgram_app");', f'Browser.openUrl(getContext(), "{play_url}");')
+          replace_once(sa_u, 'Browser.openUrl(getContext(), "tg://update");', f'Browser.openUrl(getContext(), "{play_url}");')
+          replace_once(sa_u, 'o.add(R.drawable.update_black_24, LocaleController.getString(R.string.AutoCheckUpdateSwitch) + currentChannel, () -> {', 'if (false) o.add(R.drawable.update_black_24, LocaleController.getString(R.string.AutoCheckUpdateSwitch) + currentChannel, () -> {')
+          nd_u = "TMessagesProj/src/main/java/tw/nekomimi/nekogram/settings/NekoDebugSettingsActivity.java"
+          replace_once(nd_u, 'Browser.openUrl(getParentActivity(), "https://t.me/Tezgram_app");', f'Browser.openUrl(getParentActivity(), "{play_url}");')
+          replace_once(nd_u, 'Browser.openUrl(getParentActivity(), "tg://update");', f'Browser.openUrl(getParentActivity(), "{play_url}");')
+          replace_once(nd_u, 'super("AutoCheckUpdateSwitch", configTypeInt, 1);', 'super("AutoCheckUpdateSwitch", configTypeInt, 0);')
+          replace_once(
+              nd_u,
+              '    private final AbstractConfigCell autoUpdateChannelRow = cellGroup.appendCell(new ConfigCellSelectBox(\n            "AutoCheckUpdateSwitch",\n            new AutoUpdateChannelConfigItem(),\n            autoUpdateChannelOptions,\n            null));',
+              '    private final AbstractConfigCell autoUpdateChannelRow = new ConfigCellSelectBox(\n            "AutoCheckUpdateSwitch",\n            new AutoUpdateChannelConfigItem(),\n            autoUpdateChannelOptions,\n            null);'
           )
           print("PLAY STORE AAB COMPLIANCE LAYER APPLIED SUCCESSFULLY!")
           PLAYEOF
